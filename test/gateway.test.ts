@@ -49,7 +49,7 @@ afterEach(() => {
 });
 
 describe('catalog', () => {
-  it('is frozen, has no broad, destructive or confirming tool, and leaves out the sensitive surfaces', () => {
+  it('is frozen, has no broad or confirming tool, deletes only periods, and leaves out the sensitive surfaces', () => {
     expect(Object.isFrozen(personioToolCatalog)).toBe(true);
     expect(Object.isFrozen(personioToolCatalog[0]?.inputSchema)).toBe(true);
     const names = personioToolCatalog.map(entry => entry.name);
@@ -70,17 +70,29 @@ describe('catalog', () => {
       'list_my_attendances',
       'create_my_absence',
       'create_my_attendance',
+      'delete_absence',
+      'delete_attendance',
+      'delete_my_absence',
+      'delete_my_attendance',
     ]);
     for (const entry of personioToolCatalog) {
       expect(entry.broad).toBe(false);
       expect(entry.requiresConfirmation).toBe(false);
-      expect(['read', 'write']).toContain(entry.riskLevel);
+      expect(['read', 'write', 'destructive']).toContain(entry.riskLevel);
+      expect(entry.riskLevel === 'destructive').toBe(entry.name.startsWith('delete_'));
       expect(entry.enabledByDefault).toBe(entry.riskLevel === 'read');
       expect(entry.upstream.length).toBeGreaterThan(0);
-      for (const op of entry.upstream) expect(['GET', 'POST']).toContain(op.method);
+      for (const op of entry.upstream) {
+        expect(['GET', 'POST', 'DELETE']).toContain(op.method);
+        // The only deletes are of one absence or attendance period, by the delete tools.
+        if (op.method === 'DELETE') {
+          expect(entry.riskLevel).toBe('destructive');
+          expect(op.path).toMatch(/^\/v2\/(absence-periods\/\{absencePeriodId\}|attendance-periods\/\{attendancePeriodId\})$/);
+        }
+      }
     }
     const all = JSON.stringify(personioToolCatalog).toLowerCase();
-    for (const word of ['compensation', 'document', 'recruit', 'report', 'custom_attribute', 'delete']) {
+    for (const word of ['compensation', 'document', 'recruit', 'report', 'custom_attribute']) {
       expect(all).not.toContain(word);
     }
     expect(personioGatewayTools.map(tool => tool.name)).toEqual(names);
@@ -444,5 +456,99 @@ describe('helpers', () => {
     expect(nextCursor({ _meta: { links: { next: '/v2/x?cursor=q1' } } })).toBe('q1');
     expect(nextCursor({ _meta: { links: { next: { href: 'https://h/v2/x?cursor=q2' } } } })).toBe('q2');
     expect(nextCursor({})).toBeUndefined();
+  });
+});
+
+describe('deletes', () => {
+  const FUTURE = '2099-08-03T00:00:00.000';
+  const PAST = '2020-08-03T00:00:00.000';
+  const absence = (extra: Record<string, unknown> = {}) => ({
+    _data: { id: 'a1', person: { id: '42' }, starts_from: { date_time: FUTURE, type: null }, timezone_id: 'Europe/Copenhagen', approval: { status: 'PENDING' }, ...extra },
+  });
+  const attendance = (extra: Record<string, unknown> = {}) => ({
+    _data: { id: 't1', person: { id: '42' }, type: 'WORK', approval: { status: 'PENDING' }, ...extra },
+  });
+
+  function run(tool: string, input: Record<string, string>, body: unknown, writes = true) {
+    const sent: Sent[] = [];
+    const gw = gateway((url, init) => (init.method === 'DELETE' ? { status: 204, body: undefined } : { body }), { writes, sent });
+    return { sent, result: gw.callTool(tool, input) };
+  }
+
+  it('delete an absence request still waiting for approval that has not begun, after reading it', async () => {
+    const { sent, result } = run('delete_absence', { absencePeriodId: 'a1' }, absence());
+    const answer = await result;
+    expect(answer.isError).toBeUndefined();
+    expect(data(answer)).toEqual({ deleted: true, absencePeriodId: 'a1' });
+    expect(sent.map(entry => `${entry.method} ${new URL(entry.url).pathname}`)).toEqual(['GET /v2/absence-periods/a1', 'DELETE /v2/absence-periods/a1']);
+  });
+
+  it('refuse an absence that is approved, has a substitute asked for, has begun, or cannot be checked, and delete nothing', async () => {
+    const cases: unknown[] = [
+      absence({ approval: { status: 'APPROVED' } }),
+      absence({ approval: { status: 'SUBSTITUTE_REQUESTED' } }),
+      absence({ approval: { status: 'DELETION_PENDING' } }),
+      absence({ starts_from: { date_time: PAST } }),
+      absence({ approval: undefined }),
+      absence({ approval: {} }),
+      absence({ starts_from: undefined }),
+      absence({ timezone_id: undefined }),
+      absence({ timezone_id: 'Not/AZone' }),
+      absence({ person: undefined }),
+      absence({ id: 'other' }),
+      { _data: [] },
+    ];
+    for (const body of cases) {
+      const { sent, result } = run('delete_absence', { absencePeriodId: 'a1' }, body);
+      expect((await result).isError, JSON.stringify(body)).toBe(true);
+      expect(sent.some(entry => entry.method === 'DELETE')).toBe(false);
+    }
+  });
+
+  it('delete a recorded period still waiting for approval, and refuse a confirmed, rejected, expired or automatic one', async () => {
+    const ok = run('delete_attendance', { attendancePeriodId: 't1' }, attendance());
+    expect(data(await ok.result)).toEqual({ deleted: true, attendancePeriodId: 't1' });
+    expect(ok.sent.map(entry => entry.method)).toEqual(['GET', 'DELETE']);
+    const manualBreak = run('delete_attendance', { attendancePeriodId: 't1' }, attendance({ type: 'BREAK', is_auto_generated: false }));
+    expect((await manualBreak.result).isError).toBeUndefined();
+
+    const cases: unknown[] = [
+      attendance({ approval: { status: 'CONFIRMED' } }),
+      attendance({ approval: { status: 'REJECTED' } }),
+      attendance({ approval: { status: 'EXPIRED' } }),
+      attendance({ approval: undefined }),
+      attendance({ type: 'BREAK', is_auto_generated: true }),
+      attendance({ type: 'BREAK' }),
+      attendance({ type: undefined }),
+      attendance({ person: undefined }),
+    ];
+    for (const body of cases) {
+      const { sent, result } = run('delete_attendance', { attendancePeriodId: 't1' }, body);
+      expect((await result).isError, JSON.stringify(body)).toBe(true);
+      expect(sent.some(entry => entry.method === 'DELETE')).toBe(false);
+    }
+  });
+
+  it('are off when writes are off, and nothing is read or deleted', async () => {
+    const { sent, result } = run('delete_attendance', { attendancePeriodId: 't1' }, attendance(), false);
+    expect((await result).isError).toBe(true);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('do not write when the audit start record cannot be written', async () => {
+    const sent: Sent[] = [];
+    const gw = createPersonioGateway({
+      clientId: CLIENT_ID,
+      clientSecret: SECRET,
+      fetchImpl: fakeFetch(() => ({ body: attendance() }), sent),
+      policy: {
+        enableWrites: true,
+        audit: () => {
+          throw new Error('sink down');
+        },
+      },
+    });
+    expect((await gw.callTool('delete_attendance', { attendancePeriodId: 't1' })).isError).toBe(true);
+    expect(sent).toHaveLength(0);
   });
 });
