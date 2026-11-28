@@ -469,9 +469,20 @@ describe('deletes', () => {
     _data: { id: 't1', person: { id: '42' }, type: 'WORK', approval: { status: 'PENDING' }, ...extra },
   });
 
-  function run(tool: string, input: Record<string, string>, body: unknown, writes = true) {
+  /** The period before the delete, and what reading it back answers (404 by default: deleted). */
+  function run(tool: string, input: Record<string, string>, body: unknown, writes = true, after: { status?: number; body: unknown } = { status: 404, body: { error: 'x' } }) {
     const sent: Sent[] = [];
-    const gw = gateway((url, init) => (init.method === 'DELETE' ? { status: 204, body: undefined } : { body }), { writes, sent });
+    let deleted = false;
+    const gw = gateway(
+      (_url, init) => {
+        if (init.method === 'DELETE') {
+          deleted = true;
+          return { status: 204, body: undefined };
+        }
+        return deleted ? after : { body };
+      },
+      { writes, sent },
+    );
     return { sent, result: gw.callTool(tool, input) };
   }
 
@@ -480,7 +491,25 @@ describe('deletes', () => {
     const answer = await result;
     expect(answer.isError).toBeUndefined();
     expect(data(answer)).toEqual({ deleted: true, absencePeriodId: 'a1' });
-    expect(sent.map(entry => `${entry.method} ${new URL(entry.url).pathname}`)).toEqual(['GET /v2/absence-periods/a1', 'DELETE /v2/absence-periods/a1']);
+    expect(sent.map(entry => `${entry.method} ${new URL(entry.url).pathname}`)).toEqual([
+      'GET /v2/absence-periods/a1',
+      'DELETE /v2/absence-periods/a1',
+      'GET /v2/absence-periods/a1',
+    ]);
+    expect(answer.content[0]?.text).not.toMatch(/^Personio deleted/);
+  });
+
+  it('say what happened: waiting for approval, or unknown when the period is still there or cannot be read back', async () => {
+    const waiting = run('delete_absence', { absencePeriodId: 'a1' }, absence(), true, { body: absence({ approval: { status: 'DELETION_PENDING' } }) });
+    expect(data(await waiting.result)).toMatchObject({ deleted: false, waitingForApproval: true, absencePeriodId: 'a1' });
+
+    for (const after of [{ body: absence() }, { status: 500, body: {} }, { status: 403, body: {} }]) {
+      const unknown = run('delete_absence', { absencePeriodId: 'a1' }, absence(), true, after);
+      expect(data(await unknown.result), JSON.stringify(after)).toMatchObject({ deleted: 'unknown', absencePeriodId: 'a1' });
+    }
+    // An attendance period is never "waiting": a status left after the delete is unknown.
+    const attendanceAfter = run('delete_attendance', { attendancePeriodId: 't1' }, attendance(), true, { body: attendance({ approval: { status: 'DELETION_PENDING' } }) });
+    expect(data(await attendanceAfter.result)).toMatchObject({ deleted: 'unknown', attendancePeriodId: 't1' });
   });
 
   it('refuse an absence that is approved, has a substitute asked for, has begun, or cannot be checked, and delete nothing', async () => {
@@ -508,7 +537,7 @@ describe('deletes', () => {
   it('delete a recorded period still waiting for approval, and refuse a confirmed, rejected, expired or automatic one', async () => {
     const ok = run('delete_attendance', { attendancePeriodId: 't1' }, attendance());
     expect(data(await ok.result)).toEqual({ deleted: true, attendancePeriodId: 't1' });
-    expect(ok.sent.map(entry => entry.method)).toEqual(['GET', 'DELETE']);
+    expect(ok.sent.map(entry => entry.method)).toEqual(['GET', 'DELETE', 'GET']);
     const manualBreak = run('delete_attendance', { attendancePeriodId: 't1' }, attendance({ type: 'BREAK', is_auto_generated: false }));
     expect((await manualBreak.result).isError).toBeUndefined();
 

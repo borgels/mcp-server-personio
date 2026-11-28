@@ -122,9 +122,12 @@ await gateway.callTool('list_absences', { from: '2026-08-01', to: '2026-08-31' }
   substitute-requested period is refused, and so is one whose status,
   start, timezone, type or person Personio does not give: a field left out
   is not a no. Where time tracking needs no approval, periods are confirmed
-  at once and cannot be deleted here. A deletion cannot be undone; where
-  Personio asks for approval of a deletion, the absence shows
-  `DELETION_PENDING` until then. The `my` tools refuse a period of someone
+  at once and cannot be deleted here. After the `DELETE` the period is read
+  again, and the answer says what happened: not found (404) gives
+  `deleted: true`; an absence with `DELETION_PENDING` (where Personio asks
+  for approval of a deletion) gives `deleted: false, waitingForApproval:
+  true` with a fixed note; anything else gives `deleted: 'unknown'` with a
+  fixed note. A deletion cannot be undone. The `my` tools refuse a period of someone
   else. Off unless the host enables writes, and a delete does not run when
   its audit start record is refused.
 - Errors carry the HTTP status and our own text, never Personio's response

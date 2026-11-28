@@ -191,13 +191,18 @@ describe('the person', () => {
 
 describe('deleting your own', () => {
   function periodGateway(owner: string, sent: Sent[]) {
+    const deleted = new Set<string>();
     const fetchImpl = vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
       const url = String(input);
       if (url.endsWith('/v2/auth/token')) return new Response(JSON.stringify({ access_token: 'tok-abcdefghijklmnop', expires_in: 3600 }));
       sent.push({ url, method: init.method ?? 'GET' });
       const path = new URL(url).pathname;
       if (path === '/v2/persons') return new Response(JSON.stringify({ _data: [JANE] }));
-      if (init.method === 'DELETE') return new Response(null, { status: 204 });
+      if (init.method === 'DELETE') {
+        deleted.add(path);
+        return new Response(null, { status: 204 });
+      }
+      if (deleted.has(path)) return new Response(JSON.stringify({ error: 'gone' }), { status: 404 });
       if (path.startsWith('/v2/absence-periods/')) {
         return new Response(
           JSON.stringify({ _data: { id: 'a1', person: { id: owner }, starts_from: { date_time: '2099-01-05T00:00:00.000' }, timezone_id: 'Europe/Berlin', approval: { status: 'PENDING' } } }),
@@ -216,7 +221,8 @@ describe('deleting your own', () => {
       const own: Sent[] = [];
       const ok = await periodGateway('42', own).callTool(tool, input, { actAs: { email: EMAIL } });
       expect(ok.isError, tool).toBeUndefined();
-      expect(own.map(entry => entry.method)).toEqual(['GET', 'GET', 'DELETE']);
+      expect(own.map(entry => entry.method)).toEqual(['GET', 'GET', 'DELETE', 'GET']);
+      expect((ok.structuredContent as Record<string, unknown>).deleted, tool).toBe(true);
 
       const other: Sent[] = [];
       const refusedResult = await periodGateway('43', other).callTool(tool, input, { actAs: { email: EMAIL } });

@@ -9,7 +9,11 @@
   approval status is `PENDING` and it has not begun in its own timezone; an
   attendance period only when its status is `PENDING`, and a break only when
   `is_auto_generated` is `false`. A field left out (status, start, timezone,
-  type, person) refuses the delete; nothing is sent. Off unless the host
+  type, person) refuses the delete; nothing is sent. After the delete the
+  period is read again: 404 gives `deleted: true`, an absence with
+  `DELETION_PENDING` gives `waitingForApproval: true`, anything else
+  `deleted: 'unknown'`, each with a fixed note; the summary never says
+  deleted without it being so. Off unless the host
   enables writes, and not run when the audit start record is refused, like
   the writes.
 
