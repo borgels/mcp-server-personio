@@ -101,15 +101,35 @@ await gateway.callTool('list_absences', { from: '2026-08-01', to: '2026-08-31' }
   (false for all) and `self` (true for the self tools, see below).
 - The gateway has its own, curated tool table (`src/gateway/tools.ts`):
   company structure, a headcount without names, absence types, projects,
-  persons and employments, absence and attendance periods, and two writes
+  persons and employments, absence and attendance periods, two writes
   (create an absence period, record an attendance period), both through
-  Personio's normal approval workflow.
+  Personio's normal approval workflow, and four deletes (`riskLevel:
+  'destructive'`) of a period without history, described below.
 - Answers are built from allowlists of standard fields. A person's custom
   attributes (where national id numbers, bank details, salary and birth
   dates live) are never returned, whatever the API credential whitelists;
   nor are the type and comment of an absence or the comment of an
-  attendance. There are no compensation, document, recruiting, report or
-  delete tools, and no change to a person or an employment.
+  attendance. There are no compensation, document, recruiting or report
+  tools, no change to a person or an employment, and no delete of anything
+  with history.
+- **Deletes.** `delete_absence` and `delete_my_absence` delete an absence
+  period only when `approval.status` is `PENDING` and it has not begun (the
+  date of `starts_from.date_time` is after today in the period's
+  `timezone_id`). `delete_attendance` and `delete_my_attendance` delete an
+  attendance period only when `approval.status` is `PENDING`, and a break
+  only when `is_auto_generated` is `false`. Each reads the period first
+  (`GET`, then `DELETE`); an approved, confirmed, rejected, expired or
+  substitute-requested period is refused, and so is one whose status,
+  start, timezone, type or person Personio does not give: a field left out
+  is not a no. Where time tracking needs no approval, periods are confirmed
+  at once and cannot be deleted here. After the `DELETE` the period is read
+  again, and the answer says what happened: not found (404) gives
+  `deleted: true`; an absence with `DELETION_PENDING` (where Personio asks
+  for approval of a deletion) gives `deleted: false, waitingForApproval:
+  true` with a fixed note; anything else gives `deleted: 'unknown'` with a
+  fixed note. A deletion cannot be undone. The `my` tools refuse a period of someone
+  else. Off unless the host enables writes, and a delete does not run when
+  its audit start record is refused.
 - Errors carry the HTTP status and our own text, never Personio's response
   body. When Personio answered with an HTTP error (a refused token request or
   redirect, or a v1 answer with `success: false`, included), the error result
@@ -133,7 +153,8 @@ await gateway.callTool('create_my_absence', { absenceTypeId: '7', startDate: '20
 
 - The self tools (catalog `self: true`) work only on that person:
   `get_my_profile`, `list_my_absences`, `list_my_attendances`,
-  `create_my_absence` and `create_my_attendance`. Their input never names a
+  `create_my_absence`, `create_my_attendance`, `delete_my_absence` and
+  `delete_my_attendance`. Their input never names a
   person (`personId` is refused), so they cannot read or change anyone
   else's data. The same allowlists apply as for the company-wide tools: no
   custom attributes, no absence type or comment.

@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import type { PersonioClient, QueryValue } from '../personio/client.js';
 import { pathParam } from '../personio/path.js';
 import { ActAsRefusedError } from '../act-as.js';
+import { PersonioHttpError } from '../errors.js';
 
 /**
  * The gateway's tool table (src/gateway.ts): a curated, company-wide HR
@@ -16,10 +17,19 @@ import { ActAsRefusedError } from '../act-as.js';
  * - the type and comment of an absence period (an absence type can be a
  *   health matter), and the comment of an attendance period;
  * - compensations, documents, recruiting and custom reports;
- * - any delete, and any change to a person or an employment.
+ * - any change to a person or an employment, and any delete of something
+ *   with history.
  *
  * The two writes create an absence period or an attendance period. Neither
  * sends skip_approval, so both enter Personio's normal approval workflow.
+ *
+ * The deletes (risk 'destructive') remove only a period that has no history:
+ * an absence period whose approval status is PENDING and that has not begun
+ * (its start date is after today in the period's own timezone), and an
+ * attendance period whose approval status is PENDING. Each reads the period
+ * first; a field that is missing is not a no, and nothing is deleted. An
+ * approved, confirmed, rejected or expired period, one with a substitute
+ * requested, and an automatic break are never deleted.
  *
  * The self tools (`self: true`, names with `my`) work on one person only: the
  * person the host gives as `actAs`, found by their work email
@@ -27,11 +37,11 @@ import { ActAsRefusedError } from '../act-as.js';
  * read or change another person's data.
  */
 
-export type GatewayToolRisk = 'read' | 'write';
+export type GatewayToolRisk = 'read' | 'write' | 'destructive';
 
 /** One upstream request a tool may make (method and path template relative to the base URL). */
 export interface UpstreamOperation {
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'DELETE';
   path: string;
 }
 
@@ -358,6 +368,123 @@ async function createAttendance(client: PersonioClient, input: Record<string, un
   return { created: single(body, ATTENDANCE) };
 }
 
+// --- Deletes: only a period without history, read first ---
+
+/** The period as read before a delete, or a refusal: Personio did not give it in the expected form. */
+function periodBeforeDelete(body: unknown, periodId: string): Record<string, unknown> {
+  const data = isRecord(body) && Object.hasOwn(body, '_data') ? body._data : body;
+  const row = Array.isArray(data) ? (data.length === 1 ? data[0] : undefined) : data;
+  if (!isRecord(row) || String(row.id ?? '') !== periodId) {
+    throw new GatewayInputError('Personio did not give the period as expected, so it could not be checked. Nothing was deleted.');
+  }
+  return row;
+}
+
+function ownerOf(row: Record<string, unknown>): string {
+  const person = row.person;
+  const owner = isRecord(person) && (typeof person.id === 'string' || typeof person.id === 'number') ? String(person.id) : '';
+  if (owner === '') throw new GatewayInputError('Personio did not say whose period it is, so it could not be checked. Nothing was deleted.');
+  return owner;
+}
+
+function approvalOf(row: Record<string, unknown>): string {
+  const approval = row.approval;
+  const status = isRecord(approval) && typeof approval.status === 'string' ? approval.status : '';
+  if (status === '') throw new GatewayInputError('Personio did not give the approval status, so it could not be checked. Nothing was deleted.');
+  return status;
+}
+
+/** Fixed note when Personio holds a deletion for approval. */
+export const DELETION_WAITING_NOTE = 'The deletion is waiting for approval in Personio. Until it is approved, the absence stays in Personio.';
+/** Fixed note when the outcome of a delete could not be read back. */
+export const DELETION_UNKNOWN_NOTE =
+  'Personio took the delete request, but reading the period back did not show what happened. Check it in Personio.';
+
+/**
+ * What a delete did, read back after it: not found (404) means deleted; an absence with approval status
+ * DELETION_PENDING is waiting for approval; anything else (still there, another error) is unknown.
+ */
+async function afterDelete(client: PersonioClient, path: string, key: string, periodId: string): Promise<Record<string, unknown>> {
+  let body: unknown;
+  try {
+    body = await client.get(path);
+  } catch (error) {
+    if (error instanceof PersonioHttpError && error.status === 404) return { deleted: true, [key]: periodId };
+    return { deleted: 'unknown', [key]: periodId, note: DELETION_UNKNOWN_NOTE };
+  }
+  const data = isRecord(body) && Object.hasOwn(body, '_data') ? body._data : body;
+  const period = Array.isArray(data) ? data[0] : data;
+  const status = isRecord(period) && isRecord(period.approval) ? period.approval.status : undefined;
+  if (key === 'absencePeriodId' && status === 'DELETION_PENDING') {
+    return { deleted: false, waitingForApproval: true, [key]: periodId, note: DELETION_WAITING_NOTE };
+  }
+  return { deleted: 'unknown', [key]: periodId, note: DELETION_UNKNOWN_NOTE };
+}
+
+/** Today's date (YYYY-MM-DD) in an IANA timezone; undefined when the zone is not known here. */
+export function todayIn(timezone: string, now: Date = new Date()): string | undefined {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+    const get = (type: string) => parts.find(part => part.type === type)?.value;
+    const day = `${get('year')}-${get('month')}-${get('day')}`;
+    return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function deleteAbsence(client: PersonioClient, input: Record<string, unknown>, onlyFor?: string) {
+  const periodId = input.absencePeriodId as string;
+  const path = `/v2/absence-periods/${pathParam(periodId, 'absencePeriodId')}`;
+  const row = periodBeforeDelete(await client.get(path), periodId);
+  const owner = ownerOf(row);
+  if (onlyFor !== undefined && owner !== onlyFor) {
+    throw new GatewayInputError('That absence period is not yours. Nothing was deleted.');
+  }
+  const status = approvalOf(row);
+  if (status !== 'PENDING') {
+    throw new GatewayInputError(
+      'Only an absence request that is still waiting for approval is deleted here; an approved one, one with a substitute asked for, or one already being deleted has history. Nothing was deleted.',
+    );
+  }
+  const start = isRecord(row.starts_from) && typeof row.starts_from.date_time === 'string' ? row.starts_from.date_time.slice(0, 10) : '';
+  const timezone = typeof row.timezone_id === 'string' ? row.timezone_id : '';
+  const today = timezone ? todayIn(timezone) : undefined;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || today === undefined) {
+    throw new GatewayInputError('Personio did not give the start date and timezone, so it could not be checked. Nothing was deleted.');
+  }
+  if (start <= today) {
+    throw new GatewayInputError('The absence has begun, so it has history. Nothing was deleted.');
+  }
+  await client.delete(path);
+  return afterDelete(client, path, 'absencePeriodId', periodId);
+}
+
+async function deleteAttendance(client: PersonioClient, input: Record<string, unknown>, onlyFor?: string) {
+  const periodId = input.attendancePeriodId as string;
+  const path = `/v2/attendance-periods/${pathParam(periodId, 'attendancePeriodId')}`;
+  const row = periodBeforeDelete(await client.get(path), periodId);
+  const owner = ownerOf(row);
+  if (onlyFor !== undefined && owner !== onlyFor) {
+    throw new GatewayInputError('That attendance period is not yours. Nothing was deleted.');
+  }
+  const status = approvalOf(row);
+  if (status !== 'PENDING') {
+    throw new GatewayInputError(
+      'Only a recorded period that is still waiting for approval is deleted here; a confirmed, rejected or expired one has history. Nothing was deleted.',
+    );
+  }
+  if (row.type !== 'WORK' && row.type !== 'BREAK') {
+    throw new GatewayInputError('Personio did not give the type of the period, so it could not be checked. Nothing was deleted.');
+  }
+  // A break Personio made itself is part of the day's record; only a break a person recorded is deleted.
+  if (row.type === 'BREAK' && row.is_auto_generated !== false) {
+    throw new GatewayInputError('The break was added by Personio itself, or it does not say. Nothing was deleted.');
+  }
+  await client.delete(path);
+  return afterDelete(client, path, 'attendancePeriodId', periodId);
+}
+
 /** The person id a self tool was given by the gateway; a self tool never runs without one. */
 function selfId(self: string | undefined): string {
   if (typeof self !== 'string' || self === '') throw new ActAsRefusedError('invalid');
@@ -366,6 +493,11 @@ function selfId(self: string | undefined): string {
 
 /** The lookup a self tool makes first (resolveSelf). */
 const FIND_SELF: UpstreamOperation = { method: 'GET', path: '/v2/persons' };
+
+const ABSENCE_DELETE_TEXT =
+  'Reads the period first and deletes it only when its approval status is PENDING and it has not begun (the start date is after today in its own timezone). An approved request, one with a substitute asked for, one already being deleted, and one that has begun have history and are refused, as is a period whose status, start or timezone Personio does not give. It reads the period again after the delete, and the answer says what happened: deleted, waiting for approval (DELETION_PENDING, where Personio asks for approval of a deletion) or unknown. A deletion cannot be undone.';
+const ATTENDANCE_DELETE_TEXT =
+  'Reads the period first and deletes it only when its approval status is PENDING. A confirmed, rejected or expired period has history and is refused, as is a break Personio added itself and a period whose status or type Personio does not give. Where time tracking needs no approval, periods are confirmed at once and cannot be deleted here. It reads the period again after the delete, and the answer says deleted or unknown. A deletion cannot be undone.';
 
 export const GATEWAY_TOOLS: readonly GatewayTool[] = [
   {
@@ -650,6 +782,74 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     summary: 'Personio recorded your attendance period; it follows Personio’s approval workflow.',
     async run(client, input, self) {
       return createAttendance(client, input, selfId(self));
+    },
+  },
+  {
+    name: 'delete_absence',
+    title: 'Delete absence request',
+    description: `Deletes a person's absence request that is still waiting for approval and has not begun. ${ABSENCE_DELETE_TEXT}`,
+    risk: 'destructive',
+    inputSchema: z.object({ absencePeriodId: id }).strict(),
+    upstream: [
+      TOKEN,
+      { method: 'GET', path: '/v2/absence-periods/{absencePeriodId}' },
+      { method: 'DELETE', path: '/v2/absence-periods/{absencePeriodId}' },
+    ],
+    summary: 'Personio answered the delete; the result says whether the absence request was deleted, is waiting for approval, or is unknown.',
+    async run(client, input) {
+      return deleteAbsence(client, input);
+    },
+  },
+  {
+    name: 'delete_attendance',
+    title: 'Delete attendance',
+    description: `Deletes a person's recorded work or break period that is still waiting for approval. ${ATTENDANCE_DELETE_TEXT}`,
+    risk: 'destructive',
+    inputSchema: z.object({ attendancePeriodId: id }).strict(),
+    upstream: [
+      TOKEN,
+      { method: 'GET', path: '/v2/attendance-periods/{attendancePeriodId}' },
+      { method: 'DELETE', path: '/v2/attendance-periods/{attendancePeriodId}' },
+    ],
+    summary: 'Personio answered the delete; the result says whether the attendance period was deleted, or that it is unknown.',
+    async run(client, input) {
+      return deleteAttendance(client, input);
+    },
+  },
+  {
+    name: 'delete_my_absence',
+    title: 'Delete my absence request',
+    description: `Deletes your own absence request that is still waiting for approval and has not begun. Someone else's period is refused. ${ABSENCE_DELETE_TEXT}`,
+    risk: 'destructive',
+    self: true,
+    inputSchema: z.object({ absencePeriodId: id }).strict(),
+    upstream: [
+      TOKEN,
+      FIND_SELF,
+      { method: 'GET', path: '/v2/absence-periods/{absencePeriodId}' },
+      { method: 'DELETE', path: '/v2/absence-periods/{absencePeriodId}' },
+    ],
+    summary: 'Personio answered the delete; the result says whether your absence request was deleted, is waiting for approval, or is unknown.',
+    async run(client, input, self) {
+      return deleteAbsence(client, input, selfId(self));
+    },
+  },
+  {
+    name: 'delete_my_attendance',
+    title: 'Delete my attendance',
+    description: `Deletes your own recorded work or break period that is still waiting for approval. Someone else's period is refused. ${ATTENDANCE_DELETE_TEXT}`,
+    risk: 'destructive',
+    self: true,
+    inputSchema: z.object({ attendancePeriodId: id }).strict(),
+    upstream: [
+      TOKEN,
+      FIND_SELF,
+      { method: 'GET', path: '/v2/attendance-periods/{attendancePeriodId}' },
+      { method: 'DELETE', path: '/v2/attendance-periods/{attendancePeriodId}' },
+    ],
+    summary: 'Personio answered the delete; the result says whether your attendance period was deleted, or that it is unknown.',
+    async run(client, input, self) {
+      return deleteAttendance(client, input, selfId(self));
     },
   },
 ];

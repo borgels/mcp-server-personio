@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.0 (2026-11-29)
+
+- Gateway: four deletes of a period without history, `riskLevel:
+  'destructive'`: `delete_absence`, `delete_attendance`, and the self tools
+  `delete_my_absence` and `delete_my_attendance` (only the person's own
+  period). Each reads the period first. An absence is deleted only when its
+  approval status is `PENDING` and it has not begun in its own timezone; an
+  attendance period only when its status is `PENDING`, and a break only when
+  `is_auto_generated` is `false`. A field left out (status, start, timezone,
+  type, person) refuses the delete; nothing is sent. After the delete the
+  period is read again: 404 gives `deleted: true`, an absence with
+  `DELETION_PENDING` gives `waitingForApproval: true`, anything else
+  `deleted: 'unknown'`, each with a fixed note; the summary never says
+  deleted without it being so. Off unless the host
+  enables writes, and not run when the audit start record is refused, like
+  the writes.
+
 ## 0.6.0 (2026-11-22)
 
 - Gateway: acting as the person. The call context takes `actAs: { email,

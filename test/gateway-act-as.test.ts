@@ -7,7 +7,15 @@ const CLIENT_ID = 'Kx4mPq8vRt2nWz6y';
 // Built at run time, so a scanner does not take a test value for a real credential.
 const SECRET = ['Zq7pX2vK', '9mWb4TnR', '8yLc3HdJ', '6fGs1QeU'].join('');
 const EMAIL = 'jane.doe@example.com';
-const SELF_TOOLS = ['get_my_profile', 'list_my_absences', 'list_my_attendances', 'create_my_absence', 'create_my_attendance'];
+const SELF_TOOLS = [
+  'get_my_profile',
+  'list_my_absences',
+  'list_my_attendances',
+  'create_my_absence',
+  'create_my_attendance',
+  'delete_my_absence',
+  'delete_my_attendance',
+];
 
 interface Sent {
   url: string;
@@ -178,5 +186,53 @@ describe('the person', () => {
   it('keeps actAsRefused only on an error result', async () => {
     const result = await gateway([JANE]).callTool('get_my_profile', {}, { actAs: { email: EMAIL } });
     expect(result).not.toHaveProperty('actAsRefused');
+  });
+});
+
+describe('deleting your own', () => {
+  function periodGateway(owner: string, sent: Sent[]) {
+    const deleted = new Set<string>();
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.endsWith('/v2/auth/token')) return new Response(JSON.stringify({ access_token: 'tok-abcdefghijklmnop', expires_in: 3600 }));
+      sent.push({ url, method: init.method ?? 'GET' });
+      const path = new URL(url).pathname;
+      if (path === '/v2/persons') return new Response(JSON.stringify({ _data: [JANE] }));
+      if (init.method === 'DELETE') {
+        deleted.add(path);
+        return new Response(null, { status: 204 });
+      }
+      if (deleted.has(path)) return new Response(JSON.stringify({ error: 'gone' }), { status: 404 });
+      if (path.startsWith('/v2/absence-periods/')) {
+        return new Response(
+          JSON.stringify({ _data: { id: 'a1', person: { id: owner }, starts_from: { date_time: '2099-01-05T00:00:00.000' }, timezone_id: 'Europe/Berlin', approval: { status: 'PENDING' } } }),
+        );
+      }
+      return new Response(JSON.stringify({ _data: { id: 't1', person: { id: owner }, type: 'WORK', approval: { status: 'PENDING' } } }));
+    }) as unknown as typeof fetch;
+    return createPersonioGateway({ clientId: CLIENT_ID, clientSecret: SECRET, fetchImpl, policy: { enableWrites: true } });
+  }
+
+  it('deletes your own pending period, and refuses someone else\'s without deleting it', async () => {
+    for (const [tool, input] of [
+      ['delete_my_absence', { absencePeriodId: 'a1' }],
+      ['delete_my_attendance', { attendancePeriodId: 't1' }],
+    ] as const) {
+      const own: Sent[] = [];
+      const ok = await periodGateway('42', own).callTool(tool, input, { actAs: { email: EMAIL } });
+      expect(ok.isError, tool).toBeUndefined();
+      expect(own.map(entry => entry.method)).toEqual(['GET', 'GET', 'DELETE', 'GET']);
+      expect((ok.structuredContent as Record<string, unknown>).deleted, tool).toBe(true);
+
+      const other: Sent[] = [];
+      const refusedResult = await periodGateway('43', other).callTool(tool, input, { actAs: { email: EMAIL } });
+      expect(refusedResult.isError, tool).toBe(true);
+      expect(other.some(entry => entry.method === 'DELETE')).toBe(false);
+
+      const none: Sent[] = [];
+      const noActAs = await periodGateway('42', none).callTool(tool, input);
+      expect(refused(noActAs)).toBe('invalid');
+      expect(none).toHaveLength(0);
+    }
   });
 });

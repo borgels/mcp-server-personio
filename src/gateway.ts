@@ -24,9 +24,11 @@ import {
  * company-wide HR surface with standard fields only. It never returns a
  * person's custom attributes (where national id numbers, bank details and
  * salary live), the type or comment of an absence, compensations, documents,
- * recruiting or custom reports, and it cannot delete anything or change a
- * person. Its two writes (an absence period, an attendance period) enter
- * Personio's normal approval workflow.
+ * recruiting or custom reports, and it cannot change a person. Its two
+ * writes (an absence period, an attendance period) enter Personio's normal
+ * approval workflow. Its four deletes (riskLevel 'destructive') remove only
+ * an absence request still waiting for approval that has not begun, or a
+ * recorded period still waiting for approval, after reading it first.
  *
  * One instance per Personio company. Several instances can run in one
  * process. An instance uses only the credentials passed to
@@ -337,7 +339,7 @@ function buildGateway(options: PersonioGatewayOptions, clientId: string, clientS
     const tool = typeof toolName === 'string' ? findGatewayTool(toolName) : undefined;
     if (!tool) return errorResult('Unsupported Personio gateway tool.');
     if (policy.disabledTools.has(tool.name)) return errorResult(`The tool ${tool.name} is disabled on this instance by the embedding host.`);
-    if (tool.risk === 'write' && !policy.enableWrites) {
+    if (tool.risk !== 'read' && !policy.enableWrites) {
       return errorResult(`The write tool ${tool.name} is disabled: the embedding host has not enabled writes for this instance.`);
     }
     // A self tool runs only for a person the host gave: never for the company, never for someone else.
@@ -350,7 +352,7 @@ function buildGateway(options: PersonioGatewayOptions, clientId: string, clientS
       await audit({ timestamp: new Date().toISOString(), ...base, action: 'start' });
     } catch {
       // A write runs only if its start record was accepted.
-      if (tool.risk === 'write') return errorResult('The audit record could not be written, so the change was not sent to Personio.');
+      if (tool.risk !== 'read') return errorResult('The audit record could not be written, so the change was not sent to Personio.');
     }
     try {
       // The person is found first, by the email only; a self tool gets the person id, never anything from the input.
@@ -363,7 +365,7 @@ function buildGateway(options: PersonioGatewayOptions, clientId: string, clientS
         await audit({ timestamp: new Date().toISOString(), ...base, action: 'refused', reason: error.refusal }).catch(() => undefined);
         return actAsRefused(error.refusal);
       }
-      const text = errorText(error, tool.risk === 'write');
+      const text = errorText(error, tool.risk !== 'read');
       await audit({ timestamp: new Date().toISOString(), ...base, action: 'error', status: statusOf(error) ?? null }).catch(() => undefined);
       return errorResult(text, failureMetadata(error));
     }
