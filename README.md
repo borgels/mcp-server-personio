@@ -28,7 +28,7 @@ Uses `personio_list_absence_types` and `personio_request_absence`.
 Uses `personio_list_projects` and `personio_record_attendance`.
 
 **"Who in the Copenhagen office is away next week?"** *(hr)*
-> 4 people: Sara Lund (all week), Jonas Berg (Monday and Tuesday), Emma Dahl (Wednesday afternoon) and Ali Karimi (from Thursday, no end date yet). The answer never says why someone is away.
+> 4 people: Sara Lund (all week), Jonas Berg (Monday and Tuesday), Emma Dahl (Wednesday afternoon) and Ali Karimi (from Thursday, no end date yet).
 
 Uses `personio_list_absences` and `personio_list_persons`.
 
