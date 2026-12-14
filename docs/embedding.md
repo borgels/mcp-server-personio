@@ -37,6 +37,19 @@ await gateway.callTool('list_absences', { from: '2026-08-01', to: '2026-08-31' }
   attendance. There are no compensation, document, recruiting or report
   tools, no change to a person or an employment, and no delete of anything
   with history.
+- **Who is away (fixed form).** `list_absences` and `list_my_absences`
+  declare an `outputSchema` (in `personioGatewayTools` and the catalog) and
+  return their answer as `structuredContent` in that form: `period: { from,
+  to }`, `items` (one per absence period: `absencePeriodId`, `personId`,
+  `name`, `startDate`, `endDate`, `allDay`, `start`/`end` with offset for a
+  period with times of day, `halfDayStart`, `halfDayEnd`, `calendarDays`
+  with half days as 0.5, `minutes`, `status` as Personio's approval code,
+  `timezone`), sorted by start day and name, `totals: { persons, periods,
+  pending, approved }`, `totalRows`, `complete` (false when Personio has
+  another page or a period could not be read) and `nextCursor`. A value
+  Personio did not give is `null`. The names are read with `GET
+  /v2/persons?id=…`, 50 ids at a time, in the same call. An answer that
+  does not fit the form goes on as text only, without `structuredContent`.
 - **Deletes.** `delete_absence` and `delete_my_absence` delete an absence
   period only when `approval.status` is `PENDING` and it has not begun (the
   date of `starts_from.date_time` is after today in the period's

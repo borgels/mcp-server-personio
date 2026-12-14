@@ -179,8 +179,13 @@ describe('the person', () => {
     const sent: Sent[] = [];
     const result = await gateway([JANE], { sent }).callTool('list_absences', { personId: '99' }, { actAs: { email: EMAIL } });
     expect(result.isError).toBeUndefined();
-    expect(sent).toHaveLength(1);
+    // The absence periods, then the names of their persons by id: never by the email.
+    expect(sent).toHaveLength(2);
     expect(new URL(sent[0]!.url).searchParams.get('person.id')).toBe('99');
+    const names = new URL(sent[1]!.url);
+    expect(names.pathname).toBe('/v2/persons');
+    expect(names.searchParams.get('id')).toBe('42');
+    expect(names.searchParams.get('email')).toBeNull();
   });
 
   it('keeps actAsRefused only on an error result', async () => {

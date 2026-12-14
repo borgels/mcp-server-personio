@@ -273,9 +273,28 @@ describe('answers', () => {
     }));
     const result = await gw.callTool('list_absences', { from: '2026-08-01', to: '2026-08-31' });
     expect(data(result)).toEqual({
+      period: { from: '2026-08-01', to: '2026-08-31' },
       items: [
-        { id: 'a1', person: { id: '42' }, starts_from: { date_time: '2026-08-03T00:00:00', type: 'FIRST_HALF' }, ends_at: { date_time: '2026-08-04T00:00:00' } },
+        {
+          absencePeriodId: 'a1',
+          personId: '42',
+          name: null,
+          startDate: '2026-08-03',
+          endDate: '2026-08-04',
+          allDay: true,
+          start: null,
+          end: null,
+          halfDayStart: false,
+          halfDayEnd: false,
+          calendarDays: 2,
+          minutes: null,
+          status: null,
+          timezone: null,
+        },
       ],
+      totals: { persons: 1, periods: 1, pending: 0, approved: 0 },
+      totalRows: 1,
+      complete: false,
       nextCursor: 'abc123',
     });
     expect(JSON.stringify(result)).not.toMatch(/Sygdom|influenza/);
