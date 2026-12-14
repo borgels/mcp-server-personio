@@ -3,6 +3,7 @@ import type { PersonioClient, QueryValue } from '../personio/client.js';
 import { pathParam } from '../personio/path.js';
 import { ActAsRefusedError } from '../act-as.js';
 import { PersonioHttpError } from '../errors.js';
+import { absencesOutput, absencesOutputSchema, personNames } from './absences.js';
 
 /**
  * The gateway's tool table (src/gateway.ts): a curated, company-wide HR
@@ -60,6 +61,11 @@ export interface GatewayTool {
    * passes as `self`. A self tool's input never names a person.
    */
   readonly self?: true;
+  /**
+   * The fixed form of a successful answer (MCP outputSchema), when the tool has one. The gateway lists it in the
+   * catalog and returns structuredContent only when the answer fits it; otherwise the data goes on as text only.
+   */
+  readonly outputSchema?: z.ZodObject;
   run(client: PersonioClient, input: Record<string, unknown>, self?: string): Promise<unknown>;
 }
 
@@ -300,7 +306,19 @@ async function absencePeriods(client: PersonioClient, input: Record<string, unkn
     'ends_at.date_time.gte': typeof input.from === 'string' ? `${dayStart(input.from)}Z` : undefined,
     'starts_from.date_time.lte': typeof input.to === 'string' ? `${dayEnd(input.to)}Z` : undefined,
   });
-  return listResult(body, ABSENCE);
+  // Rows in the fixed form (src/gateway/absences.ts): with each person's name, read by id in the same call.
+  const rows = rowsOf(body, ABSENCE);
+  const ids = rows.map(row => (isRecord(row.person) ? row.person.id : undefined)).filter(
+    (value): value is string | number => typeof value === 'string' || typeof value === 'number',
+  );
+  const names = ids.length > 0 ? await personNames(client, ids.map(String)) : new Map<string, string>();
+  const period = {
+    from: typeof input.from === 'string' ? input.from : null,
+    to: typeof input.to === 'string' ? input.to : null,
+  };
+  // A row that was not an object at all is not in rows, but it was not read either: the answer is not complete.
+  const sentRows = isRecord(body) && Array.isArray(body._data) ? body._data.length : rows.length;
+  return absencesOutput(rows, names, period, nextCursor(body), Math.max(0, sentRows - rows.length));
 }
 
 async function attendancePeriods(client: PersonioClient, input: Record<string, unknown>, personId: string | undefined) {
@@ -643,7 +661,7 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     name: 'list_absences',
     title: 'List absences',
     description:
-      'Absence periods: person, start, end (half days included), timezone and approval status. The absence type and the comment are left out. Filter by personId and by a date range (from, to): periods that overlap it.',
+      'Absence periods: person and name, first and last day (half days included), calendar days, timezone and approval status, sorted by start, with totals (persons away, periods, pending). The absence type and the comment are left out. Filter by personId and by a date range (from, to): periods that overlap it. For who is away today, give today as both from and to.',
     risk: 'read',
     inputSchema: z
       .object({
@@ -653,7 +671,8 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
         ...pageShape(100),
       })
       .strict(),
-    upstream: [TOKEN, { method: 'GET', path: '/v2/absence-periods' }],
+    upstream: [TOKEN, { method: 'GET', path: '/v2/absence-periods' }, { method: 'GET', path: '/v2/persons' }],
+    outputSchema: absencesOutputSchema,
     summary: 'Absence periods from Personio (without type or comment).',
     async run(client, input) {
       return absencePeriods(client, input, input.personId as string | undefined);
@@ -732,11 +751,12 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     name: 'list_my_absences',
     title: 'List my absences',
     description:
-      'Your own absence periods: start, end (half days included), timezone and approval status. The absence type and the comment are left out. Filter by a date range (from, to): periods that overlap it.',
+      'Your own absence periods: first and last day (half days included), calendar days, timezone and approval status, sorted by start, with totals. The absence type and the comment are left out. Filter by a date range (from, to): periods that overlap it.',
     risk: 'read',
     self: true,
     inputSchema: z.object({ from: date.optional(), to: date.optional(), ...pageShape(100) }).strict(),
-    upstream: [TOKEN, FIND_SELF, { method: 'GET', path: '/v2/absence-periods' }],
+    upstream: [TOKEN, FIND_SELF, { method: 'GET', path: '/v2/absence-periods' }, { method: 'GET', path: '/v2/persons' }],
+    outputSchema: absencesOutputSchema,
     summary: 'Your own absence periods from Personio (without type or comment).',
     async run(client, input, self) {
       return absencePeriods(client, input, selfId(self));

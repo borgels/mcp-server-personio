@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.0 (2026-12-14)
+
+- Gateway: `list_absences` and `list_my_absences` answer in a fixed form,
+  declared as `outputSchema` in `personioGatewayTools` and
+  `personioToolCatalog` (catalog entries carry `outputSchema` when a tool has
+  one). `items` are now one row per absence period with the person's name
+  (read by id from `GET /v2/persons`, 50 ids per request, added to the tools'
+  `upstream`), `startDate`/`endDate` (`YYYY-MM-DD`), `allDay`, `start`/`end`
+  as ISO 8601 with the offset of the period's timezone for a period with
+  times of day, `halfDayStart`/`halfDayEnd`, `calendarDays` (half days as
+  0.5), `minutes`, `status` (Personio's approval code) and `timezone`,
+  sorted by start day and name; plus `period`, `totals` (persons, periods,
+  pending, approved), `totalRows`, `complete` and `nextCursor` (now `null`
+  on the last page). A value Personio did not give is `null`. The absence
+  type and comment stay out. The input and the tool names are unchanged.
+  A daily period runs from midnight to midnight; any other time of day makes
+  it an hourly period with `start`/`end` and `minutes`. A time in the gap
+  when clocks go forward gives `null`; one that occurs twice is read in
+  standard time. An open period is one with `ends_at: null`. A row without
+  its id, start or person, with an `ends_at` missing or unreadable, or
+  ending before it starts, is left out and makes `complete` false, as does
+  another page.
+- Gateway: the form is checked on the final, redacted answer; one that does
+  not fit goes on as text only (`OUTPUT_NOT_IN_FORM_NOTE`), without
+  `structuredContent`.
+
 ## 0.7.1 (2026-11-30)
 
 - CI and publish workflows check out the code with `persist-credentials: false`,

@@ -63,6 +63,10 @@ export type GatewayActAs = ActAs;
 export type GatewayActAsRefusal = ActAsRefusal;
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
+/** After the summary of an answer that did not fit the tool's fixed form: the call went through, the data is below. */
+export const OUTPUT_NOT_IN_FORM_NOTE =
+  "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.";
+
 export type GatewayRiskLevel = 'read' | 'write' | 'destructive';
 export type GatewayJsonValue = string | number | boolean | null | GatewayJsonValue[] | { [key: string]: GatewayJsonValue };
 export type GatewayJsonObject = { [key: string]: GatewayJsonValue };
@@ -74,6 +78,11 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer, as JSON Schema with an object root, when the tool has one. A successful call
+   * then returns its data as `structuredContent` in this form; an answer that does not fit goes on as text only.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -128,6 +137,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   readonly upstream: readonly GatewayUpstreamOperation[];
   /** True when the tool can read more than its name says. False for every tool here. */
   readonly broad: boolean;
@@ -172,9 +183,9 @@ export interface PersonioGatewayOptions {
  * dropped: strict validators reject unknown formats, and zod checks the
  * values when the call runs.
  */
-function toJsonSchema(tool: GatewayTool): GatewayJsonObject {
-  const { $schema: _ignored, ...schema } = z.toJSONSchema(tool.inputSchema, {
-    io: 'input',
+function toJsonSchema(schemaOf: z.ZodObject, io: 'input' | 'output' = 'input'): GatewayJsonObject {
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(schemaOf, {
+    io,
     override: ctx => {
       delete (ctx.jsonSchema as Record<string, unknown>).format;
     },
@@ -189,7 +200,8 @@ function toDefinition(tool: GatewayTool): GatewayToolDefinition {
     description: tool.description,
     riskLevel: tool.risk,
     enabledByDefault: tool.risk === 'read',
-    inputSchema: toJsonSchema(tool),
+    inputSchema: toJsonSchema(tool.inputSchema),
+    ...(tool.outputSchema ? { outputSchema: toJsonSchema(tool.outputSchema, 'output') } : {}),
   };
 }
 
@@ -386,9 +398,14 @@ function buildGateway(options: PersonioGatewayOptions, clientId: string, clientS
       return runCall(toolName, input, context, actAs).then(result => {
         // Redacted as data, copied as JSON, the data also put in the text, then the sink check on the final form.
         // The failure metadata is checked again after redaction: an id that redaction changed is dropped.
+        // The form is checked on the final, redacted data, since redaction can change a value.
         const final = withDataInText(
-          withFailureInForm(
-            JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
+          inForm(
+            redactor,
+            typeof toolName === 'string' ? findGatewayTool(toolName) : undefined,
+            withFailureInForm(
+              JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
+            ),
           ),
         );
         return leaksSecret(final, redactor) ? withheldResult() : final;
@@ -433,6 +450,25 @@ export function errorText(error: unknown, write = false): string {
   const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
   const unsure = write ? ' The change may have been made; check in Personio.' : '';
   return `${timedOut ? 'Personio API request timed out.' : 'Personio API request failed.'}${unsure}`;
+}
+
+/**
+ * A successful answer of a tool with a fixed form, as it leaves: with structuredContent when the data fits the form,
+ * otherwise as text only, never refused: the summary, a note that the call succeeded, and the data as JSON.
+ */
+function inForm(redactor: SecretRedactor, tool: GatewayTool | undefined, result: GatewayToolResult): GatewayToolResult {
+  if (!tool?.outputSchema || result.isError || result.structuredContent === undefined) return result;
+  if (tool.outputSchema.safeParse(result.structuredContent).success) return result;
+  const { structuredContent, content, ...rest } = result;
+  const [first, ...others] = content;
+  return {
+    ...rest,
+    // The text is new, so it is redacted again before the sink check.
+    content: [
+      { type: 'text', text: redactor.redact(`${first?.text ?? ''} ${OUTPUT_NOT_IN_FORM_NOTE}\n\n${JSON.stringify(structuredContent)}`) },
+      ...others,
+    ],
+  };
 }
 
 function withDataInText(result: GatewayToolResult): GatewayToolResult {
