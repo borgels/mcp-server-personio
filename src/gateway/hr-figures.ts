@@ -35,12 +35,11 @@ const PARALLEL = 4;
 /** The category Personio gives an absence type for the employee's own sickness. */
 export const SICK_LEAVE_CATEGORY = 'SICK_LEAVE';
 
-export const NO_DEPARTMENT = 'No department';
+/** Lines that are not one department have a neutral kind and a null name, so the host says them in its language. */
 
 /** Words that make a type one about someone else or about pregnancy or parental leave, never own sickness. */
 export const NOT_OWN_SICKNESS =
   /barn|børn|boern|child|kid|\bkind\b|kinder|omsorg|pårørende|paaroerende|relative|angehörig|graviditet|gravid|pregnan|schwanger|barsel|fødsel|foedsel|maternity|paternity|parental|mutterschutz|elternzeit|adoption/;
-export const OTHER_DEPARTMENTS = 'Other departments';
 
 export const TOO_FEW_NOTE = `Fewer than ${MIN_GROUP} persons are counted in the company, so no figure is given.`;
 export const NO_SICK_TYPE_NOTE =
@@ -125,48 +124,68 @@ export interface Months {
   toMonth: string;
   from: string;
   to: string;
+  kind: 'month' | 'quarter' | 'year';
 }
 
 /**
  * Whole calendar months that have ended. A month not yet over (or in the future) gives no figure, so no one can
  * read a single day out of it.
  */
+export type PeriodKind = 'month' | 'quarter' | 'year';
+
+export const PERIOD_CHOICES =
+  'Choose one whole calendar month (fromMonth and toMonth the same, or only one of them), one calendar quarter ' +
+  '(fromMonth 2026-01, -04, -07 or -10 and toMonth two months later) or one calendar year (2026-01 to 2026-12), that has ended.';
+
+/** The kind of a span of months, or undefined when it is not one whole month, quarter or year. */
+export function periodKind(from: string, to: string): PeriodKind | undefined {
+  if (from === to) return 'month';
+  const month = Number(from.slice(5, 7));
+  if ([1, 4, 7, 10].includes(month) && addMonths(from, 2) === to) return 'quarter';
+  if (month === 1 && to === `${from.slice(0, 4)}-12`) return 'year';
+  return undefined;
+}
+
 export function wholeMonths(
   input: { fromMonth?: unknown; toMonth?: unknown },
-  defaults: { months: number; maxMonths: number; earliest?: string },
+  defaults: { fallback: 'month' | 'year'; earliest?: string },
   now: Date = new Date(),
 ): Months {
   const { lastWholeMonth } = today(now);
   const givenFrom = typeof input.fromMonth === 'string' ? input.fromMonth : undefined;
   const givenTo = typeof input.toMonth === 'string' ? input.toMonth : undefined;
-  let toMonth = givenTo ?? (givenFrom && defaults.months === 1 ? givenFrom : lastWholeMonth);
-  let fromMonth = givenFrom ?? addMonths(toMonth, -(defaults.months - 1));
-  if (givenFrom && !givenTo && defaults.months !== 1) toMonth = lastWholeMonth;
-  if (fromMonth > toMonth) {
-    if (givenFrom && givenTo) throw new FigureInputError('fromMonth is after toMonth. No figure was worked out.');
-    fromMonth = toMonth;
+  let fromMonth = givenFrom ?? givenTo;
+  let toMonth = givenTo ?? givenFrom;
+  if (fromMonth === undefined || toMonth === undefined) {
+    if (defaults.fallback === 'month') {
+      fromMonth = toMonth = lastWholeMonth;
+    } else {
+      const year = Number(lastWholeMonth.slice(0, 4)) - (lastWholeMonth.endsWith('-12') ? 0 : 1);
+      fromMonth = `${year}-01`;
+      toMonth = `${year}-12`;
+    }
   }
+  const kind = periodKind(fromMonth, toMonth);
+  if (kind === undefined) throw new FigureInputError(`Figures are given for fixed periods only. ${PERIOD_CHOICES} No figure was worked out.`);
   if (toMonth > lastWholeMonth) {
     throw new FigureInputError(
-      `Only whole calendar months that have ended are counted; the latest is ${lastWholeMonth}. No figure was worked out.`,
+      `Only periods that have ended are counted; the latest whole month is ${lastWholeMonth}. ${PERIOD_CHOICES} No figure was worked out.`,
     );
-  }
-  if (monthsBetween(fromMonth, toMonth) > defaults.maxMonths) {
-    throw new FigureInputError(`At most ${defaults.maxMonths} months at a time. No figure was worked out.`);
   }
   if (defaults.earliest && fromMonth < defaults.earliest) {
     throw new FigureInputError(`Personio gives holidays for at most two years back; the earliest month is ${defaults.earliest}. No figure was worked out.`);
   }
-  return { fromMonth, toMonth, from: monthStart(fromMonth), to: monthEnd(toMonth) };
+  return { fromMonth, toMonth, from: monthStart(fromMonth), to: monthEnd(toMonth), kind };
 }
 
 /** The day a tenure figure is worked out for: today, or the last day of a month that has ended. */
 export function asOfDay(input: { asOfMonth?: unknown }, now: Date = new Date()): string {
-  const { day, lastWholeMonth } = today(now);
-  if (typeof input.asOfMonth !== 'string') return day;
+  const { lastWholeMonth } = today(now);
+  // Only the end of a month that has ended: the default is the end of the last whole month, never today.
+  if (typeof input.asOfMonth !== 'string') return monthEnd(lastWholeMonth);
   if (input.asOfMonth > lastWholeMonth) {
     throw new FigureInputError(
-      `asOfMonth must be a month that has ended (the latest is ${lastWholeMonth}); leave it out for today. No figure was worked out.`,
+      `asOfMonth must be a month that has ended (the latest is ${lastWholeMonth}); leave it out for the end of that month. No figure was worked out.`,
     );
   }
   return monthEnd(input.asOfMonth);
@@ -346,7 +365,8 @@ function departmentOf(person: Staff, from: string, to: string): string | null {
 export type LineKind = 'department' | 'no_department' | 'other' | 'department_and_other';
 
 export interface Line<T> {
-  name: string;
+  /** The department's name; null for no_department and other, and for a department without a name. */
+  name: string | null;
   kind: LineKind;
   persons: number;
   sums: T;
@@ -372,20 +392,31 @@ export function mergeLines<T>(
   if (small.length > 0) {
     const other: Line<T> = small.slice(1).reduce<Line<T>>(
       (sum, group) => ({ ...sum, persons: sum.persons + group.persons, sums: add(sum.sums, group.sums) }),
-      { name: OTHER_DEPARTMENTS, kind: 'other', persons: small[0]!.persons, sums: small[0]!.sums },
+      { name: null, kind: 'other', persons: small[0]!.persons, sums: small[0]!.sums },
     );
     if (other.persons >= MIN_GROUP) {
       shown.push(other);
     } else {
       // There is a department shown, since the company has at least MIN_GROUP persons.
-      const smallest = shown.reduce((a, b) => (b.persons < a.persons || (b.persons === a.persons && b.name < a.name) ? b : a));
+      const smallest = shown.reduce((a, b) => (b.persons < a.persons || (b.persons === a.persons && byLine(b, a) < 0) ? b : a));
       smallest.persons += other.persons;
       smallest.sums = add(smallest.sums, other.sums);
       smallest.kind = 'department_and_other';
     }
   }
-  shown.sort((a, b) => Number(a.kind === 'other') - Number(b.kind === 'other') || a.name.localeCompare(b.name));
+  shown.sort(byLine);
   return { lines: shown, total };
+}
+
+/** Departments by name (unnamed last among them), then no_department, then other. */
+function byLine(a: { name: string | null; kind: LineKind }, b: { name: string | null; kind: LineKind }): number {
+  const rank = (kind: LineKind) => (kind === 'other' ? 2 : kind === 'no_department' ? 1 : 0);
+  const order = rank(a.kind) - rank(b.kind);
+  if (order !== 0) return order;
+  if (a.name === b.name) return 0;
+  if (a.name === null) return 1;
+  if (b.name === null) return -1;
+  return a.name.localeCompare(b.name);
 }
 
 /** The lines of every person, grouped by department, before merging. */
@@ -402,8 +433,8 @@ function grouped<T>(
     if (!line) {
       line =
         entry.departmentId === null
-          ? { name: NO_DEPARTMENT, kind: 'no_department', persons: 0, sums: zero() }
-          : { name: departments.get(entry.departmentId) ?? 'Unnamed department', kind: 'department', persons: 0, sums: zero() };
+          ? { name: null, kind: 'no_department', persons: 0, sums: zero() }
+          : { name: departments.get(entry.departmentId) ?? null, kind: 'department', persons: 0, sums: zero() };
       byKey.set(key, line);
     }
     line.persons += 1;
@@ -416,7 +447,7 @@ function grouped<T>(
 
 const count = z.number().int().min(0);
 const lineKind = z.enum(['department', 'no_department', 'other', 'department_and_other']);
-const monthsShape = z.strictObject({ fromMonth: month, toMonth: month, from: dateString, to: dateString });
+const monthsShape = z.strictObject({ fromMonth: month, toMonth: month, from: dateString, to: dateString, kind: z.enum(['month', 'quarter', 'year']) });
 
 const sickLine = {
   persons: count,
@@ -435,7 +466,7 @@ export const sickLeaveOutputSchema = z.strictObject({
   /** Types in the sick leave category left out because their name is about a child, a relative, pregnancy or leave. */
   excludedSickLeaveTypes: z.array(z.string()),
   plannedTimeBasis: z.string(),
-  groups: z.array(z.strictObject({ name: z.string(), kind: lineKind, ...sickLine })),
+  groups: z.array(z.strictObject({ name: z.string().nullable(), kind: lineKind, ...sickLine })),
   total: z.strictObject(sickLine).nullable(),
   /** Persons left out because their employment has no weekly working hours in Personio. */
   personsWithoutHours: count,
@@ -458,7 +489,7 @@ const turnoverLine = {
 export const turnoverOutputSchema = z.strictObject({
   period: monthsShape,
   grouping: z.literal('department'),
-  groups: z.array(z.strictObject({ name: z.string(), kind: lineKind, ...turnoverLine })),
+  groups: z.array(z.strictObject({ name: z.string().nullable(), kind: lineKind, ...turnoverLine })),
   total: z.strictObject(turnoverLine).nullable(),
   complete: z.boolean(),
   note: z.string().nullable(),
@@ -475,7 +506,7 @@ const tenureLine = {
 export const tenureOutputSchema = z.strictObject({
   asOf: dateString,
   grouping: z.literal('department'),
-  groups: z.array(z.strictObject({ name: z.string(), kind: lineKind, ...tenureLine })),
+  groups: z.array(z.strictObject({ name: z.string().nullable(), kind: lineKind, ...tenureLine })),
   total: z.strictObject(tenureLine).nullable(),
   complete: z.boolean(),
   note: z.string().nullable(),
@@ -549,7 +580,7 @@ async function readHolidays(client: PersonioClient, ids: readonly string[], from
 
 export async function sickLeaveByGroup(client: PersonioClient, input: Record<string, unknown>, now: Date = new Date()): Promise<SickLeaveOutput> {
   const earliest = addMonths(addYears(today(now).day, -2).slice(0, 7), 1);
-  const period = wholeMonths(input, { months: 1, maxMonths: 12, earliest }, now);
+  const period = wholeMonths(input, { fallback: 'month', earliest }, now);
   const { from, to } = period;
   const empty = (note: string, sickLeaveTypes: string[] = [], complete = true, excludedSickLeaveTypes: string[] = []): SickLeaveOutput => ({
     period,
@@ -737,7 +768,7 @@ export function turnoverOf(spans: readonly Span[], from: string, to: string): Tu
 }
 
 export async function turnoverByGroup(client: PersonioClient, input: Record<string, unknown>, now: Date = new Date()): Promise<TurnoverOutput> {
-  const period = wholeMonths(input, { months: 12, maxMonths: 36 }, now);
+  const period = wholeMonths(input, { fallback: 'year' }, now);
   const { from, to } = period;
   const workforce = await readWorkforce(client);
   const entries = workforce.staff

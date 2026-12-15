@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.1
+
+- HR figures for fixed periods only: `sick_leave_by_group` and
+  `turnover_by_group` take one whole calendar month (`fromMonth` and
+  `toMonth` the same, or only one of them), one calendar quarter
+  (`2026-07` to `2026-09`) or one calendar year (`2026-01` to `2026-12`)
+  that has ended, and refuse any other span with a short message listing
+  the choices. So two answers can no longer be subtracted to give a part of
+  a period. `period` now has `kind` (month, quarter or year). The default
+  for turnover is the last whole calendar year (was the last twelve months).
+- `tenure_by_group` counts on the last day of a month that has ended only;
+  the default is the end of the last whole month (was today).
+- Lines that are not one department have `name` null and only their neutral
+  `kind` (`no_department`, `other`), and a department without a name has
+  `name` null, in place of the English names "No department", "Other
+  departments" and "Unnamed department".
+
 ## 0.9.0 (2026-12-15)
 
 - In all three HR figures: external people (employment `type` `EXTERNAL`) are
