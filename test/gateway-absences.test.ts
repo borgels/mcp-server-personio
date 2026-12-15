@@ -78,10 +78,10 @@ const PERIODS: Row[] = [
 const data = (result: GatewayToolResult) => result.structuredContent as Record<string, unknown>;
 
 describe('the fixed form in the catalog', () => {
-  it('is declared for list_absences and list_my_absences only, as a JSON Schema with an object root', () => {
+  it('is declared for list_absences and list_my_absences, as a JSON Schema with an object root', () => {
     const withForm = personioToolCatalog.filter(entry => entry.outputSchema).map(entry => entry.name);
-    expect(withForm).toEqual(['list_absences', 'list_my_absences']);
-    for (const name of withForm) {
+    expect(withForm).toEqual(['sick_leave_by_group', 'turnover_by_group', 'tenure_by_group', 'list_absences', 'list_my_absences']);
+    for (const name of ['list_absences', 'list_my_absences']) {
       const definition = personioGatewayTools.find(tool => tool.name === name)!;
       expect(definition.outputSchema?.type).toBe('object');
       expect(definition.outputSchema?.additionalProperties).toBe(false);

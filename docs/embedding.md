@@ -50,6 +50,21 @@ await gateway.callTool('list_absences', { from: '2026-08-01', to: '2026-08-31' }
   Personio did not give is `null`. The names are read with `GET
   /v2/persons?id=…`, 50 ids at a time, in the same call. An answer that
   does not fit the form goes on as text only, without `structuredContent`.
+- **HR figures for groups of at least five (fixed form).**
+  `sick_leave_by_group`, `turnover_by_group` and `tenure_by_group` give
+  sick leave in percent, staff turnover in percent and the average length
+  of service for each department, with the definition in each tool's
+  description. They take whole calendar months that have ended
+  (`fromMonth`, `toMonth`) or a day (`asOfMonth`, default today), never a
+  person or a group, and always answer with every department and the
+  company total. Every line has at least five persons: smaller departments
+  are merged into "Other departments", and if that is still under five it
+  goes into the smallest department shown; fewer than five in the company
+  gives no figure. Own sickness is every absence type with the category
+  `SICK_LEAVE`; sick hours come from Personio's breakdown of each absence,
+  planned hours from the weekly hours over Monday to Friday less the
+  person's holidays (`GET /v2/holidays`). No name, id, date of a person,
+  note or absence type of a person leaves the server.
 - **Deletes.** `delete_absence` and `delete_my_absence` delete an absence
   period only when `approval.status` is `PENDING` and it has not begun (the
   date of `starts_from.date_time` is after today in the period's

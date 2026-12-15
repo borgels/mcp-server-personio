@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.9.0 (2026-12-15)
+
+- Gateway: three HR figures for departments of at least five persons, each
+  with a fixed form (`outputSchema` and `structuredContent`), `riskLevel:
+  'read'`, not `self` and not `broad`. They take no person and no group:
+  every answer has every department and the company total.
+  - `sick_leave_by_group`: sick leave in percent for whole calendar months
+    that have ended (`fromMonth`, `toMonth`; default the last whole month; at
+    most 12, and no further back than Personio gives holidays). Own sickness
+    is every absence type whose `category` is `SICK_LEAVE`, never chosen by
+    name; the answer names the types counted (`sickLeaveTypes`). Sick hours
+    come from `GET /v2/absence-periods/{id}/breakdowns` (Personio's own count
+    per day; a day-based type is turned into hours with the weekly hours /
+    5); periods with `DELETION_PENDING` are not counted. Planned hours are the
+    employment's `weekly_working_hours` spread over Monday to Friday on the
+    days the person was employed, less holidays from `GET /v2/holidays` (half
+    days count half). A person without weekly hours is left out and counted
+    in `personsWithoutHours`.
+  - `turnover_by_group`: leavers / ((employed on the first day + employed on
+    the last day) / 2) * 100, for whole calendar months that have ended
+    (default the last 12; at most 36), with `leavers` and
+    `leaversInFirstYear`. The end of an employment is `employment_end_date`,
+    or `termination.termination_date` when there is none; the termination's
+    type and reason are never read. Employments that follow on the next day
+    are one, so a move or a new contract is not leaving.
+  - `tenure_by_group`: the average years (one decimal) from the start of the
+    current employment, today or on the last day of a month that has ended
+    (`asOfMonth`).
+  - The grouping is the department (org unit of type `department`) on the
+    person's latest employment in the period; Personio's API has no history
+    of moves. Departments under five are merged into "Other departments";
+    if that is still under five it goes into the smallest department shown
+    (`kind: 'department_and_other'`); fewer than five in the company gives
+    no figure and a note. A month not yet over gives no figure.
+  - They read `GET /v2/persons` (up to 2,000), `GET
+    /v2/persons/{id}/employments` per person and `GET /v2/org-units`
+    (departments); nothing of a person leaves the server.
+
 ## 0.8.0 (2026-12-14)
 
 - Gateway: `list_absences` and `list_my_absences` answer in a fixed form,
