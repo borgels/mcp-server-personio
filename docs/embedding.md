@@ -54,11 +54,14 @@ await gateway.callTool('list_absences', { from: '2026-08-01', to: '2026-08-31' }
   `sick_leave_by_group`, `turnover_by_group` and `tenure_by_group` give
   sick leave in percent, staff turnover in percent and the average length
   of service for each department, with the definition in each tool's
-  description. They take whole calendar months that have ended
-  (`fromMonth`, `toMonth`) or a day (`asOfMonth`, default today), never a
-  person or a group, and always answer with every department and the
-  company total. Every line has at least five persons: smaller departments
-  are merged into "Other departments", and if that is still under five it
+  description. They take one calendar month, quarter or year that has
+  ended (`fromMonth`, `toMonth`; any other span is refused with the
+  choices) or the end of a month that has ended (`asOfMonth`, default the
+  last whole month), never a person or a group, and always answer with
+  every department and the company total. Every line has at least five
+  persons: smaller departments are merged into one line of `kind` `other`
+  (lines that are not one department have no name), and if that is still
+  under five it
   goes into the smallest department shown; fewer than five in the company
   gives no figure. Own sickness is every absence type with the category
   `SICK_LEAVE`; sick hours come from Personio's breakdown of each absence,

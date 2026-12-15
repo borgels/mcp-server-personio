@@ -6,7 +6,6 @@ import {
   employmentOf,
   mergeLines,
   NO_SICK_TYPE_NOTE,
-  OTHER_DEPARTMENTS,
   sickLeaveOutputSchema,
   spansOf,
   tenureOutputSchema,
@@ -60,14 +59,14 @@ const STAFF: Person[] = [
   person('emp-kai', 'Kai', 'Bech', employment('2018-01-01', null, 'd-lager')),
   person('emp-liv', 'Liv', 'Dahl', employment('2022-02-01', null, 'd-lager')),
   // Moved from Salg to Lager on 1 May: one span, not a leaver; counts in Lager.
-  person('emp-ole', 'Ole', 'Friis', employment('2020-01-01', '2026-04-30', 'd-salg'), employment('2026-05-01', null, 'd-lager')),
+  person('emp-ole', 'Ole', 'Friis', employment('2020-01-01', '2025-04-30', 'd-salg'), employment('2025-05-01', null, 'd-lager')),
   person('emp-mia', 'Mia', 'Gram', employment('2020-01-01', null, 'd-salg')),
   person('emp-tor', 'Tor', 'Hald', employment('2020-01-01', null, 'd-salg')),
   person('emp-una', 'Una', 'Juul', employment('2020-01-01', null, 'd-salg')),
   // Left after five months: within the first year.
-  person('emp-eva', 'Eva', 'Kjær', employment('2026-01-10', '2026-06-30', 'd-salg')),
+  person('emp-eva', 'Eva', 'Kjær', employment('2025-01-10', '2025-06-30', 'd-salg')),
   // Left after many years.
-  person('emp-per', 'Per', 'Lind', employment('2019-01-01', '2026-03-31', 'd-salg')),
+  person('emp-per', 'Per', 'Lind', employment('2019-01-01', '2025-03-31', 'd-salg')),
   person('emp-sif', 'Sif', 'Mørk', employment('2020-01-01', null, 'd-oko')),
   person('emp-asa', 'Asa', 'Nygaard', employment('2020-01-01', null, 'd-oko')),
   person('emp-rune', 'Rune', 'Ohlsen', employment('2020-01-01', null, 'd-it')),
@@ -141,7 +140,7 @@ function expectNothingPersonal(result: GatewayToolResult) {
     expect(all).not.toContain(p.last);
     expect(all).not.toContain(`${p.first.toLowerCase()}@`);
   }
-  for (const text of ['abs-', 'job-', '2019-', '2020-', '2026-01-10', '2026-06-30', '2026-03-31', '2026-04-30', 'flu note', 'private reason', 'Secret title', 'EMPLOYEE', 'team-x', 'd-lager']) {
+  for (const text of ['abs-', 'job-', '2019-', '2020-', '2025-01-10', '2025-06-30', '2025-03-31', '2025-04-30', 'flu note', 'private reason', 'Secret title', 'EMPLOYEE', 'team-x', 'd-lager']) {
     expect(all).not.toContain(text);
   }
 }
@@ -188,7 +187,7 @@ describe('sick_leave_by_group', () => {
     expect(result.isError).toBeUndefined();
     const out = data(result);
     expect(sickLeaveOutputSchema.safeParse(out).success).toBe(true);
-    expect(out.period).toEqual({ fromMonth: '2026-11', toMonth: '2026-11', from: '2026-11-01', to: '2026-11-30' });
+    expect(out.period).toEqual({ fromMonth: '2026-11', toMonth: '2026-11', from: '2026-11-01', to: '2026-11-30', kind: 'month' });
     expect(out.sickLeaveTypes).toEqual(['Sygdom', 'Sygdom (timer)']);
     expect(out.unit).toBe('hours');
     // November 2026 has 21 weekdays; 37 hours a week is 7.4 a day; Ida has one holiday.
@@ -208,7 +207,7 @@ describe('sick_leave_by_group', () => {
     // Salg has 3 left in November (Ole moved to Lager), so Salg, Økonomi, IT and no department are merged: 3 + 2 + 1 + 1.
     expect(out.groups.map((g: Row) => [g.name, g.kind, g.persons])).toEqual([
       ['Lager', 'department', 6],
-      ['Other departments', 'other', 7],
+      [null, 'other', 7],
     ]);
     expect(out.total.persons).toBe(13);
     expect(out.total.sickHours).toBe(Math.round(lagerSick * 10) / 10);
@@ -225,14 +224,51 @@ describe('sick_leave_by_group', () => {
     expectNothingPersonal(result);
   });
 
-  it('gives no figure for a month that has not ended, months the wrong way round, or more than 12', async () => {
+  it('gives no figure for a period that has not ended, or a span that is not a month, a quarter or a year', async () => {
     const g = gateway(STAFF);
-    const inputs: Array<Record<string, string>> = [{ toMonth: '2026-12' }, { fromMonth: '2026-10', toMonth: '2026-09' }, { fromMonth: '2025-01', toMonth: '2026-11' }];
-    for (const input of inputs) {
+    const notEnded: Array<Record<string, string>> = [{ toMonth: '2026-12' }, { fromMonth: '2026-10', toMonth: '2026-12' }];
+    for (const input of notEnded) {
       const result = await g.callTool('sick_leave_by_group', input);
       expect(result.isError).toBe(true);
-      expect(result.content[0]!.text).toMatch(/No figure was worked out/);
+      expect(result.content[0]!.text).toMatch(/have ended.*No figure was worked out/);
     }
+    const spans: Array<Record<string, string>> = [
+      { fromMonth: '2026-10', toMonth: '2026-09' },
+      { fromMonth: '2026-09', toMonth: '2026-10' },
+      { fromMonth: '2026-02', toMonth: '2026-04' },
+      { fromMonth: '2025-12', toMonth: '2026-11' },
+      { fromMonth: '2025-01', toMonth: '2026-11' },
+    ];
+    for (const input of spans) {
+      for (const tool of ['sick_leave_by_group', 'turnover_by_group']) {
+        const result = await g.callTool(tool, input);
+        expect(result.isError, `${tool} ${JSON.stringify(input)}`).toBe(true);
+        expect(result.content[0]!.text).toMatch(/fixed periods only.*calendar quarter/);
+      }
+    }
+  });
+
+  it('refuses a turnover period that has not ended, and holidays further back than Personio gives them', async () => {
+    const g = gateway(STAFF);
+    const notEnded = await g.callTool('turnover_by_group', { fromMonth: '2026-01', toMonth: '2026-12' });
+    expect(notEnded.isError).toBe(true);
+    expect(notEnded.content[0]!.text).toMatch(/have ended/);
+    const tooEarly = await g.callTool('sick_leave_by_group', { fromMonth: '2024-01', toMonth: '2024-12' });
+    expect(tooEarly.isError).toBe(true);
+    expect(tooEarly.content[0]!.text).toMatch(/two years back/);
+  });
+
+  it('takes a year for sick leave, and knows the last whole year in January', async () => {
+    const year = data(await gateway(STAFF).callTool('sick_leave_by_group', { fromMonth: '2025-01', toMonth: '2025-12' }));
+    expect(year.period).toMatchObject({ kind: 'year', from: '2025-01-01', to: '2025-12-31' });
+    vi.setSystemTime(new Date('2027-01-10T10:00:00Z'));
+    const january = data(await gateway(STAFF).callTool('turnover_by_group', {}));
+    expect(january.period).toMatchObject({ kind: 'year', fromMonth: '2026-01', toMonth: '2026-12' });
+  });
+
+  it('takes a quarter', async () => {
+    const q3 = data(await gateway(STAFF).callTool('sick_leave_by_group', { fromMonth: '2026-07', toMonth: '2026-09' }));
+    expect(q3.period).toEqual({ fromMonth: '2026-07', toMonth: '2026-09', from: '2026-07-01', to: '2026-09-30', kind: 'quarter' });
   });
 
   it('leaves out a sick leave type about a child, pregnancy or leave, and names it', async () => {
@@ -270,11 +306,11 @@ describe('sick_leave_by_group', () => {
 });
 
 describe('turnover_by_group', () => {
-  it('counts leavers over the last 12 whole months, not a move between departments, with those in their first year', async () => {
+  it('counts leavers over the last whole calendar year by default, not a move between departments, with those in their first year', async () => {
     const result = await gateway(STAFF).callTool('turnover_by_group', {});
     const out = data(result);
     expect(turnoverOutputSchema.safeParse(out).success).toBe(true);
-    expect(out.period).toEqual({ fromMonth: '2025-12', toMonth: '2026-11', from: '2025-12-01', to: '2026-11-30' });
+    expect(out.period).toEqual({ fromMonth: '2025-01', toMonth: '2025-12', from: '2025-01-01', to: '2025-12-31', kind: 'year' });
     // Lager 6 (Ole counts there), Salg 5 (Mia, Tor, Una, Eva, Per); the small ones (4) go into Salg.
     expect(out.groups.map((g: Row) => [g.name, g.kind, g.persons])).toEqual([
       ['Lager', 'department', 6],
@@ -293,18 +329,18 @@ describe('turnover_by_group', () => {
 });
 
 describe('tenure_by_group', () => {
-  it('averages the years of the current employment today, a move between departments included', async () => {
+  it('averages the years of the current employment at the end of the last whole month, a move between departments included', async () => {
     const result = await gateway(STAFF).callTool('tenure_by_group', {});
     const out = data(result);
     expect(tenureOutputSchema.safeParse(out).success).toBe(true);
-    expect(out.asOf).toBe('2026-12-15');
+    expect(out.asOf).toBe('2026-11-30');
     expect(out.groups.map((g: Row) => [g.name, g.kind, g.persons])).toEqual([
       ['Lager', 'department', 6],
-      ['Other departments', 'other', 7],
+      [null, 'other', 7],
     ]);
-    const years = (start: string) => (Date.parse('2026-12-15') - Date.parse(start)) / 86_400_000 / 365.25;
+    const years = (start: string) => (Date.parse('2026-11-30') - Date.parse(start)) / 86_400_000 / 365.25;
     const lager = ['2020-01-01', '2019-03-01', '2021-06-01', '2018-01-01', '2022-02-01', '2020-01-01'].map(years);
-    expect(out.groups[0].averageYears).toBe(Math.round((lager.reduce((a, b) => a + b) / 6) * 10) / 10);
+    expect(out.groups[0].averageYears).toBe(Math.round(lager.reduce((a, b) => a + b) / 6));
     expect(out.total.persons).toBe(13);
     expectNothingPersonal(result);
   });
@@ -332,7 +368,7 @@ describe('groups of at least five', () => {
     expect(merged.lines.map(l => [l.name, l.kind, l.persons])).toEqual([
       ['A', 'department', 7],
       ['B', 'department', 5],
-      [OTHER_DEPARTMENTS, 'other', 5],
+      [null, 'other', 5],
     ]);
     const into = mergeLines([line('A', 7), line('B', 5), line('C', 3)], add);
     expect(into.lines.map(l => [l.name, l.kind, l.persons])).toEqual([
@@ -346,7 +382,7 @@ describe('groups of at least five', () => {
   it('gives nothing for fewer than five in all, and one Other line when all are small', () => {
     expect(mergeLines([line('A', 2), line('B', 2)], add)).toEqual({ lines: [], total: null });
     const small = mergeLines([line('A', 3), line('B', 2)], add);
-    expect(small.lines.map(l => [l.name, l.persons])).toEqual([[OTHER_DEPARTMENTS, 5]]);
+    expect(small.lines.map(l => [l.name, l.persons])).toEqual([[null, 5]]);
   });
 });
 
