@@ -84,7 +84,9 @@ const TYPES: Row[] = [
 
 const PERIODS: Row[] = [
   { id: 'abs-1', person: { id: 'emp-ida' }, absence_type: { id: 'type-sick' }, approval: { status: 'APPROVED' }, comment: 'flu note' },
-  { id: 'abs-2', person: { id: 'emp-bo' }, absence_type: { id: 'type-sick-hours' }, approval: { status: 'PENDING' } },
+  { id: 'abs-2', person: { id: 'emp-bo' }, absence_type: { id: 'type-sick-hours' }, approval: { status: 'APPROVED' } },
+  // Asked for, not approved: not counted.
+  { id: 'abs-5', person: { id: 'emp-ida' }, absence_type: { id: 'type-sick' }, approval: { status: 'PENDING' } },
   // Being deleted: not counted.
   { id: 'abs-3', person: { id: 'emp-ane' }, absence_type: { id: 'type-sick' }, approval: { status: 'DELETION_PENDING' } },
   // Not a sick leave type, even if Personio sent it: not counted.
@@ -98,6 +100,7 @@ const BREAKDOWNS: Record<string, Row[]> = {
     { date: '2026-11-03', effective_duration: { value: 1, unit: 'DAY' } },
   ],
   'abs-2': [{ date: '2026-11-04', effective_duration: { value: 120, unit: 'MINUTE' } }],
+  'abs-5': [{ date: '2026-11-10', effective_duration: { value: 1, unit: 'DAY' } }],
   'abs-3': [{ date: '2026-11-05', effective_duration: { value: 1, unit: 'DAY' } }],
   'abs-4': [{ date: '2026-11-06', effective_duration: { value: 1, unit: 'DAY' } }],
 };
@@ -217,8 +220,8 @@ describe('sick_leave_by_group', () => {
     const holidays = sent.find(url => url.pathname === '/v2/holidays')!;
     expect(holidays.searchParams.get('date.gte')).toBe('2026-11-01');
     expect(holidays.searchParams.get('date.lte')).toBe('2026-11-30');
-    // No breakdown of a period being deleted or of another type.
-    expect(sent.some(url => url.pathname.includes('abs-3') || url.pathname.includes('abs-4'))).toBe(false);
+    // No breakdown of a period waiting for approval, one being deleted or one of another type.
+    expect(sent.some(url => ['abs-3', 'abs-4', 'abs-5'].some(id => url.pathname.includes(id)))).toBe(false);
     expectNothingPersonal(result);
   });
 

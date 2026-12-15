@@ -13,10 +13,12 @@
     name; the answer names the types counted (`sickLeaveTypes`). Sick hours
     come from `GET /v2/absence-periods/{id}/breakdowns` (Personio's own count
     per day; a day-based type is turned into hours with the weekly hours /
-    5); periods with `DELETION_PENDING` are not counted. Planned hours are the
+    5); only approved periods (`APPROVED`) count, not `PENDING`,
+    `SUBSTITUTE_REQUESTED` or `DELETION_PENDING`. Planned hours are the
     employment's `weekly_working_hours` spread over Monday to Friday on the
     days the person was employed, less holidays from `GET /v2/holidays` (half
-    days count half). A person without weekly hours is left out and counted
+    days count half); for someone working fewer than five days a week that is
+    an approximation, and the description says so. A person without weekly hours is left out and counted
     in `personsWithoutHours`.
   - `turnover_by_group`: leavers / ((employed on the first day + employed on
     the last day) / 2) * 100, for whole calendar months that have ended

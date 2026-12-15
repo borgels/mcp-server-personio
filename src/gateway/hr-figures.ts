@@ -43,7 +43,7 @@ export const NO_SICK_TYPE_NOTE =
   'No absence type in Personio has the category sick leave (SICK_LEAVE), so no sick leave figure can be given.';
 
 export const PLANNED_TIME_BASIS =
-  "Planned hours: each person's weekly working hours from the employment, spread evenly over Monday to Friday, on the days they were employed, less public and company holidays from the person's holiday calendar in Personio (a half day counts half).";
+  "Planned hours: each person's weekly working hours from the employment, spread evenly over Monday to Friday, on the days they were employed, less public and company holidays from the person's holiday calendar in Personio (a half day counts half). For someone who works fewer than five days a week, this spreading is an approximation of their actual working days.";
 
 // --- Dates (YYYY-MM-DD, as days without a timezone) ---
 
@@ -613,9 +613,11 @@ export async function sickLeaveByGroup(client: PersonioClient, input: Record<str
     const personId = isRecord(row.person) ? idOf(row.person.id) : null;
     const typeId = isRecord(row.absence_type) ? idOf(row.absence_type.id) : null;
     const status = isRecord(row.approval) ? row.approval.status : undefined;
-    // A period being deleted is not counted; one whose type is not a sick leave type is not either.
-    if (status === 'DELETION_PENDING' || (typeId !== null && !sickTypes.has(typeId))) continue;
-    if (periodId === null || personId === null || typeId === null) {
+    // Only approved sickness counts: a request still waiting (PENDING, SUBSTITUTE_REQUESTED), one being deleted
+    // (DELETION_PENDING) and one whose type is not a sick leave type are not counted.
+    if (typeId !== null && !sickTypes.has(typeId)) continue;
+    if (typeof status === 'string' && status !== 'APPROVED') continue;
+    if (periodId === null || personId === null || typeId === null || status !== 'APPROVED') {
       complete = false;
       continue;
     }
