@@ -235,6 +235,31 @@ describe('sick_leave_by_group', () => {
     }
   });
 
+  it('leaves out a sick leave type about a child, pregnancy or leave, and names it', async () => {
+    const types = [...TYPES, { id: 'type-child-sick', name: 'Barn syg', category: 'SICK_LEAVE', unit: 'DAY' }, { id: 'type-preg', name: 'Graviditetsbetinget sygdom', category: 'SICK_LEAVE', unit: 'DAY' }];
+    const sent: URL[] = [];
+    const out = data(await gateway(STAFF, { types, sent }).callTool('sick_leave_by_group', {}));
+    expect(out.sickLeaveTypes).toEqual(['Sygdom', 'Sygdom (timer)']);
+    expect(out.excludedSickLeaveTypes).toEqual(['Barn syg', 'Graviditetsbetinget sygdom']);
+    expect(sent.find(url => url.pathname === '/v2/absence-periods')!.searchParams.get('absence_type.id')).toBe('type-sick,type-sick-hours');
+  });
+
+  it('gives no figure when not everything could be read', async () => {
+    const broken = [...STAFF, person('emp-bad', 'Bad', 'Row', { id: 'job-bad', weekly_working_hours: 37 })];
+    const out = data(await gateway(broken).callTool('tenure_by_group', {}));
+    expect(out.complete).toBe(false);
+    expect(out.total).toBeNull();
+    expect(out.groups).toEqual([]);
+    expect(out.note).toMatch(/no figure is given/);
+  });
+
+  it('does not count external people', async () => {
+    const external = person('emp-ext', 'Ext', 'Konsulent', { ...employment('2020-01-01', null, 'd-lager'), type: 'EXTERNAL' });
+    const without = data(await gateway(STAFF).callTool('tenure_by_group', {}));
+    const withExternal = data(await gateway([...STAFF, external]).callTool('tenure_by_group', {}));
+    expect(withExternal.total).toEqual(without.total);
+  });
+
   it('gives no figure when no absence type has the sick leave category, and never picks one by name', async () => {
     const result = await gateway(STAFF, { types: [{ id: 'type-x', name: 'Sygdom', category: 'OTHER' }] }).callTool('sick_leave_by_group', {});
     const out = data(result);

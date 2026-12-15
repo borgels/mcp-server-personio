@@ -2,6 +2,10 @@
 
 ## 0.9.0 (2026-12-15)
 
+- In all three HR figures: external people (employment `type` `EXTERNAL`) are
+  not counted, an answer where not everything could be read has no figure,
+  and "today" is the date in Denmark, as in the other servers' HR figures.
+
 - Gateway: three HR figures for departments of at least five persons, each
   with a fixed form (`outputSchema` and `structuredContent`), `riskLevel:
   'read'`, not `self` and not `broad`. They take no person and no group:
@@ -9,8 +13,11 @@
   - `sick_leave_by_group`: sick leave in percent for whole calendar months
     that have ended (`fromMonth`, `toMonth`; default the last whole month; at
     most 12, and no further back than Personio gives holidays). Own sickness
-    is every absence type whose `category` is `SICK_LEAVE`, never chosen by
-    name; the answer names the types counted (`sickLeaveTypes`). Sick hours
+    is every absence type whose `category` is `SICK_LEAVE`, except a type
+    whose name is about a child, a relative, pregnancy or parental leave; the
+    answer names the types counted (`sickLeaveTypes`) and those left out
+    (`excludedSickLeaveTypes`). Vacation is not deducted from the planned
+    hours. Sick hours
     come from `GET /v2/absence-periods/{id}/breakdowns` (Personio's own count
     per day; a day-based type is turned into hours with the weekly hours /
     5); only approved periods (`APPROVED`) count, not `PENDING`,

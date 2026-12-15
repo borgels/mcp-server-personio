@@ -36,6 +36,10 @@ const PARALLEL = 4;
 export const SICK_LEAVE_CATEGORY = 'SICK_LEAVE';
 
 export const NO_DEPARTMENT = 'No department';
+
+/** Words that make a type one about someone else or about pregnancy or parental leave, never own sickness. */
+export const NOT_OWN_SICKNESS =
+  /barn|børn|boern|child|kid|\bkind\b|kinder|omsorg|pårørende|paaroerende|relative|angehörig|graviditet|gravid|pregnan|schwanger|barsel|fødsel|foedsel|maternity|paternity|parental|mutterschutz|elternzeit|adoption/;
 export const OTHER_DEPARTMENTS = 'Other departments';
 
 export const TOO_FEW_NOTE = `Fewer than ${MIN_GROUP} persons are counted in the company, so no figure is given.`;
@@ -43,7 +47,7 @@ export const NO_SICK_TYPE_NOTE =
   'No absence type in Personio has the category sick leave (SICK_LEAVE), so no sick leave figure can be given.';
 
 export const PLANNED_TIME_BASIS =
-  "Planned hours: each person's weekly working hours from the employment, spread evenly over Monday to Friday, on the days they were employed, less public and company holidays from the person's holiday calendar in Personio (a half day counts half). For someone who works fewer than five days a week, this spreading is an approximation of their actual working days.";
+  "Planned hours: each person's weekly working hours from the employment, spread evenly over Monday to Friday, on the days they were employed, less public and company holidays from the person's holiday calendar in Personio (a half day counts half). For someone who works fewer than five days a week, this spreading is an approximation of their actual working days. Vacation is not deducted.";
 
 // --- Dates (YYYY-MM-DD, as days without a timezone) ---
 
@@ -98,9 +102,9 @@ function monthsBetween(from: string, to: string): number {
   return (ty - fy) * 12 + (tm - fm) + 1;
 }
 
-/** Today (UTC) and the last calendar month that has ended. */
+/** Today in Denmark (the same day as the other servers' HR figures) and the last calendar month that has ended. */
 function today(now: Date = new Date()): { day: string; lastWholeMonth: string } {
-  const day = now.toISOString().slice(0, 10);
+  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(now);
   return { day, lastWholeMonth: addMonths(day.slice(0, 7), -1) };
 }
 
@@ -311,6 +315,8 @@ async function readWorkforce(client: PersonioClient): Promise<Workforce> {
     if (!read.complete) complete = false;
     const employments: Employment[] = [];
     for (const row of read.rows) {
+      // External people (freelancers, consultants) are not staff: not in any figure.
+      if (isRecord(row) && typeof row.type === 'string' && row.type.trim().toUpperCase() === 'EXTERNAL') continue;
       const employment = employmentOf(row);
       if (employment) employments.push(employment);
       else complete = false;
@@ -426,6 +432,8 @@ export const sickLeaveOutputSchema = z.strictObject({
   unit: z.literal('hours'),
   /** The names in Personio of the absence types counted as own sickness (category SICK_LEAVE). */
   sickLeaveTypes: z.array(z.string()),
+  /** Types in the sick leave category left out because their name is about a child, a relative, pregnancy or leave. */
+  excludedSickLeaveTypes: z.array(z.string()),
   plannedTimeBasis: z.string(),
   groups: z.array(z.strictObject({ name: z.string(), kind: lineKind, ...sickLine })),
   total: z.strictObject(sickLine).nullable(),
@@ -475,11 +483,16 @@ export const tenureOutputSchema = z.strictObject({
 export type TenureOutput = z.infer<typeof tenureOutputSchema>;
 
 const INCOMPLETE_NOTE =
-  'Personio did not give every person, employment or absence in a form that could be read, or there were more than the server reads, so the figures may be a little off.';
+  'Personio did not give every person, employment or absence in a form that could be read, or there were more than the server reads, so no figure is given.';
 
 function noteOf(complete: boolean, total: unknown): string | null {
-  if (total === null) return TOO_FEW_NOTE;
-  return complete ? null : INCOMPLETE_NOTE;
+  if (!complete) return INCOMPLETE_NOTE;
+  return total === null ? TOO_FEW_NOTE : null;
+}
+
+/** The lines, or none when not everything could be read: an incomplete read gives no figure, as in the other servers. */
+function linesIf<T>(complete: boolean, groups: ReadonlyArray<Line<T>>, add: (a: T, b: T) => T): ReturnType<typeof mergeLines<T>> {
+  return complete ? mergeLines(groups, add) : { lines: [], total: null };
 }
 
 // --- Sick leave ---
@@ -538,11 +551,12 @@ export async function sickLeaveByGroup(client: PersonioClient, input: Record<str
   const earliest = addMonths(addYears(today(now).day, -2).slice(0, 7), 1);
   const period = wholeMonths(input, { months: 1, maxMonths: 12, earliest }, now);
   const { from, to } = period;
-  const empty = (note: string, sickLeaveTypes: string[] = [], complete = true): SickLeaveOutput => ({
+  const empty = (note: string, sickLeaveTypes: string[] = [], complete = true, excludedSickLeaveTypes: string[] = []): SickLeaveOutput => ({
     period,
     grouping: 'department',
     unit: 'hours',
     sickLeaveTypes,
+    excludedSickLeaveTypes,
     plannedTimeBasis: PLANNED_TIME_BASIS,
     groups: [],
     total: null,
@@ -554,13 +568,21 @@ export async function sickLeaveByGroup(client: PersonioClient, input: Record<str
   // Own sickness: the absence types whose category is SICK_LEAVE. Never by name.
   const types = await allPages(client, '/v2/absence-types', { limit: 100 }, TYPES_MAX_PAGES);
   const sickTypes = new Map<string, string>();
+  const excluded = new Set<string>();
   for (const row of types.rows) {
     if (!isRecord(row) || typeof row.category !== 'string' || row.category.trim().toUpperCase() !== SICK_LEAVE_CATEGORY) continue;
     const id = idOf(row.id);
-    if (id !== null) sickTypes.set(id, typeof row.name === 'string' && row.name.trim() !== '' ? row.name.trim() : 'Unnamed absence type');
+    const name = typeof row.name === 'string' && row.name.trim() !== '' ? row.name.trim() : 'Unnamed absence type';
+    // In the sick leave category but about someone else or about pregnancy or leave: not own sickness.
+    if (NOT_OWN_SICKNESS.test(name.toLowerCase())) {
+      excluded.add(name);
+      continue;
+    }
+    if (id !== null) sickTypes.set(id, name);
   }
+  const excludedSickLeaveTypes = [...excluded].sort((a, b) => a.localeCompare(b));
   const sickLeaveTypes = [...new Set(sickTypes.values())].sort((a, b) => a.localeCompare(b));
-  if (sickTypes.size === 0) return empty(NO_SICK_TYPE_NOTE, [], types.complete);
+  if (sickTypes.size === 0) return empty(NO_SICK_TYPE_NOTE, [], types.complete, excludedSickLeaveTypes);
 
   const workforce = await readWorkforce(client);
   let complete = workforce.complete && types.complete;
@@ -657,12 +679,13 @@ export async function sickLeaveByGroup(client: PersonioClient, input: Record<str
     departmentId: departmentOf(byId.get(personId)!, from, to),
     sums: { sick: sick.get(personId) ?? 0, planned: hours },
   }));
-  const { lines, total } = mergeLines(grouped(entries, workforce.departments, () => ({ sick: 0, planned: 0 }), addSick), addSick);
+  const { lines, total } = linesIf(complete, grouped(entries, workforce.departments, () => ({ sick: 0, planned: 0 }), addSick), addSick);
   return {
     period,
     grouping: 'department',
     unit: 'hours',
     sickLeaveTypes,
+    excludedSickLeaveTypes,
     plannedTimeBasis: PLANNED_TIME_BASIS,
     groups: lines.map(line => ({ name: line.name, kind: line.kind, ...sickOut(line) })),
     total: total ? sickOut(total) : null,
@@ -721,7 +744,7 @@ export async function turnoverByGroup(client: PersonioClient, input: Record<stri
     .filter(person => person.spans.some(span => overlaps(span, from, to)))
     .map(person => ({ departmentId: departmentOf(person, from, to), sums: turnoverOf(person.spans, from, to) }));
   const zero = () => ({ leavers: 0, firstYear: 0, first: 0, last: 0 });
-  const { lines, total } = mergeLines(grouped(entries, workforce.departments, zero, addTurnover), addTurnover);
+  const { lines, total } = linesIf(workforce.complete, grouped(entries, workforce.departments, zero, addTurnover), addTurnover);
   return {
     period,
     grouping: 'department',
@@ -754,7 +777,7 @@ export async function tenureByGroup(client: PersonioClient, input: Record<string
     if (!span) continue;
     entries.push({ departmentId: departmentOf(person, asOf, asOf), sums: { days: (toMs(asOf) - toMs(span.start)) / DAY_MS } });
   }
-  const { lines, total } = mergeLines(grouped(entries, workforce.departments, () => ({ days: 0 }), addTenure), addTenure);
+  const { lines, total } = linesIf(workforce.complete, grouped(entries, workforce.departments, () => ({ days: 0 }), addTenure), addTenure);
   return {
     asOf,
     grouping: 'department',
