@@ -35,8 +35,6 @@ const PARALLEL = 4;
 /** The category Personio gives an absence type for the employee's own sickness. */
 export const SICK_LEAVE_CATEGORY = 'SICK_LEAVE';
 
-/** Lines that are not one department have a neutral kind and a null name, so the host says them in its language. */
-
 /** Words that make a type one about someone else or about pregnancy or parental leave, never own sickness. */
 export const NOT_OWN_SICKNESS =
   /barn|børn|boern|child|kid|\bkind\b|kinder|omsorg|pårørende|paaroerende|relative|angehörig|graviditet|gravid|pregnan|schwanger|barsel|fødsel|foedsel|maternity|paternity|parental|mutterschutz|elternzeit|adoption/;
@@ -95,12 +93,6 @@ function addMonths(value: string, months: number): string {
   return date.toISOString().slice(0, 7);
 }
 
-function monthsBetween(from: string, to: string): number {
-  const [fy, fm] = from.split('-').map(Number) as [number, number];
-  const [ty, tm] = to.split('-').map(Number) as [number, number];
-  return (ty - fy) * 12 + (tm - fm) + 1;
-}
-
 /** Today in Denmark (the same day as the other servers' HR figures) and the last calendar month that has ended. */
 function today(now: Date = new Date()): { day: string; lastWholeMonth: string } {
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(now);
@@ -127,15 +119,12 @@ export interface Months {
   kind: 'month' | 'quarter' | 'year';
 }
 
-/**
- * Whole calendar months that have ended. A month not yet over (or in the future) gives no figure, so no one can
- * read a single day out of it.
- */
+/** The periods a figure is given for: fixed ones only, so no two answers can be subtracted to show a smaller span. */
 export type PeriodKind = 'month' | 'quarter' | 'year';
 
 export const PERIOD_CHOICES =
   'Choose one whole calendar month (fromMonth and toMonth the same, or only one of them), one calendar quarter ' +
-  '(fromMonth 2026-01, -04, -07 or -10 and toMonth two months later) or one calendar year (2026-01 to 2026-12), that has ended.';
+  '(fromMonth 2025-01, -04, -07 or -10 and toMonth two months later) or one calendar year (2025-01 to 2025-12), that has ended.';
 
 /** The kind of a span of months, or undefined when it is not one whole month, quarter or year. */
 export function periodKind(from: string, to: string): PeriodKind | undefined {
@@ -146,6 +135,10 @@ export function periodKind(from: string, to: string): PeriodKind | undefined {
   return undefined;
 }
 
+/**
+ * One calendar month, quarter or year that has ended. Without months the default (the last whole month, or the last
+ * whole calendar year); with only one of them, that month. Any other span, and a period not yet over, gives no figure.
+ */
 export function wholeMonths(
   input: { fromMonth?: unknown; toMonth?: unknown },
   defaults: { fallback: 'month' | 'year'; earliest?: string },
@@ -374,7 +367,7 @@ export interface Line<T> {
 
 /**
  * The lines of an answer: departments of at least MIN_GROUP persons as they are; smaller ones together in one line
- * "Other departments"; if that line is also too small, it goes into the smallest department shown. Fewer than
+ * of kind other (no name); if that line is also too small, it goes into the smallest department shown. Fewer than
  * MIN_GROUP persons in all gives no lines and no total.
  */
 export function mergeLines<T>(
@@ -500,7 +493,8 @@ const tenureLine = {
   /** Persons employed on the day. */
   persons: count,
   /** Average years from the start of the current employment to the day, one decimal. */
-  averageYears: z.number().min(0),
+  /** Average years of the current employment, in whole years. */
+  averageYears: z.number().int().min(0),
 };
 
 export const tenureOutputSchema = z.strictObject({
@@ -795,7 +789,9 @@ interface TenureSums {
 const addTenure = (a: TenureSums, b: TenureSums): TenureSums => ({ days: a.days + b.days });
 
 function tenureOut(line: Line<TenureSums>) {
-  return { persons: line.persons, averageYears: round1(line.sums.days / line.persons / 365.25) };
+  // Whole years, so the answers at two month-ends cannot be subtracted to give the length of service of one person who
+  // came or left (with one decimal they could, to about half a year).
+  return { persons: line.persons, averageYears: Math.round(line.sums.days / line.persons / 365.25) };
 }
 
 export async function tenureByGroup(client: PersonioClient, input: Record<string, unknown>, now: Date = new Date()): Promise<TenureOutput> {

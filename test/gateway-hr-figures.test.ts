@@ -248,6 +248,24 @@ describe('sick_leave_by_group', () => {
     }
   });
 
+  it('refuses a turnover period that has not ended, and holidays further back than Personio gives them', async () => {
+    const g = gateway(STAFF);
+    const notEnded = await g.callTool('turnover_by_group', { fromMonth: '2026-01', toMonth: '2026-12' });
+    expect(notEnded.isError).toBe(true);
+    expect(notEnded.content[0]!.text).toMatch(/have ended/);
+    const tooEarly = await g.callTool('sick_leave_by_group', { fromMonth: '2024-01', toMonth: '2024-12' });
+    expect(tooEarly.isError).toBe(true);
+    expect(tooEarly.content[0]!.text).toMatch(/two years back/);
+  });
+
+  it('takes a year for sick leave, and knows the last whole year in January', async () => {
+    const year = data(await gateway(STAFF).callTool('sick_leave_by_group', { fromMonth: '2025-01', toMonth: '2025-12' }));
+    expect(year.period).toMatchObject({ kind: 'year', from: '2025-01-01', to: '2025-12-31' });
+    vi.setSystemTime(new Date('2027-01-10T10:00:00Z'));
+    const january = data(await gateway(STAFF).callTool('turnover_by_group', {}));
+    expect(january.period).toMatchObject({ kind: 'year', fromMonth: '2026-01', toMonth: '2026-12' });
+  });
+
   it('takes a quarter', async () => {
     const q3 = data(await gateway(STAFF).callTool('sick_leave_by_group', { fromMonth: '2026-07', toMonth: '2026-09' }));
     expect(q3.period).toEqual({ fromMonth: '2026-07', toMonth: '2026-09', from: '2026-07-01', to: '2026-09-30', kind: 'quarter' });
@@ -322,7 +340,7 @@ describe('tenure_by_group', () => {
     ]);
     const years = (start: string) => (Date.parse('2026-11-30') - Date.parse(start)) / 86_400_000 / 365.25;
     const lager = ['2020-01-01', '2019-03-01', '2021-06-01', '2018-01-01', '2022-02-01', '2020-01-01'].map(years);
-    expect(out.groups[0].averageYears).toBe(Math.round((lager.reduce((a, b) => a + b) / 6) * 10) / 10);
+    expect(out.groups[0].averageYears).toBe(Math.round(lager.reduce((a, b) => a + b) / 6));
     expect(out.total.persons).toBe(13);
     expectNothingPersonal(result);
   });
