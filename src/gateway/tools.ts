@@ -4,6 +4,17 @@ import { pathParam } from '../personio/path.js';
 import { ActAsRefusedError } from '../act-as.js';
 import { PersonioHttpError } from '../errors.js';
 import { absencesOutput, absencesOutputSchema, personNames } from './absences.js';
+import {
+  FigureInputError,
+  MIN_GROUP,
+  PLANNED_TIME_BASIS,
+  sickLeaveByGroup,
+  sickLeaveOutputSchema,
+  tenureByGroup,
+  tenureOutputSchema,
+  turnoverByGroup,
+  turnoverOutputSchema,
+} from './hr-figures.js';
 
 /**
  * The gateway's tool table (src/gateway.ts): a curated, company-wide HR
@@ -31,6 +42,12 @@ import { absencesOutput, absencesOutputSchema, personNames } from './absences.js
  * first; a field that is missing is not a no, and nothing is deleted. An
  * approved, confirmed, rejected or expired period, one with a substitute
  * requested, and an automatic break are never deleted.
+ *
+ * The three HR figures (sick_leave_by_group, turnover_by_group,
+ * tenure_by_group, src/gateway/hr-figures.ts) read persons, employments and
+ * sick leave one by one inside the call, but answer only with figures for
+ * departments of at least five persons; smaller ones are merged first. They
+ * take no person and no group in their input.
  *
  * The self tools (`self: true`, names with `my`) work on one person only: the
  * person the host gives as `actAs`, found by their work email
@@ -94,6 +111,17 @@ const dayStart = (day: string) => `${day}T00:00:00`;
 const dayEnd = (day: string) => `${day}T23:59:59`;
 const withSeconds = (value: string) => (value.length === 16 ? `${value}:00` : value);
 const half = z.enum(['FIRST_HALF', 'SECOND_HALF']);
+const monthInput = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'a calendar month, YYYY-MM');
+
+/** An HR figure, with a refusal of the period given in our own words. */
+async function figures<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof FigureInputError) throw new GatewayInputError(error.message);
+    throw error;
+  }
+}
 const cursor = z.string().trim().min(1).max(2000).regex(/^[\x21-\x7e]+$/, 'printable');
 
 // --- Allowlists: the only fields an answer can carry ---
@@ -598,6 +626,64 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     summary: 'Absence types from Personio.',
     async run(client, input) {
       return listResult(await client.get('/v2/absence-types', pageQuery(input, 100, 100)), ABSENCE_TYPE);
+    },
+  },
+  {
+    name: 'sick_leave_by_group',
+    title: 'Sick leave by department',
+    description: `Sick leave in percent for each department, for whole calendar months that have ended (fromMonth, toMonth as YYYY-MM; default the last whole month; at most 12). Definition: hours of the employee's own sickness in the months divided by the hours the group should have worked, times 100. Own sickness is every absence type whose category in Personio is sick leave (SICK_LEAVE), except a type whose name is about a child, a relative, pregnancy or parental leave; the answer names the types counted and those left out. Only approved sickness counts: a request that is still waiting or being deleted does not. Vacation and other absence are not counted. External people are not counted, and an answer where not everything could be read gives no figure. Sick hours are Personio's own day-by-day count for each absence (its breakdowns, which follow the person's working days, hours and holidays); a type counted in days is turned into hours with the person's weekly hours / 5. ${PLANNED_TIME_BASIS} Each line has at least ${MIN_GROUP} persons (those with planned hours): smaller departments are merged into one line, and if that line is still too small it is added to the smallest department shown; fewer than ${MIN_GROUP} in the company gives no figure. Always every department and the company total; no names, ids or absences of a person.`,
+    risk: 'read',
+    inputSchema: z.object({ fromMonth: monthInput.optional(), toMonth: monthInput.optional() }).strict(),
+    upstream: [
+      TOKEN,
+      { method: 'GET', path: '/v2/absence-types' },
+      { method: 'GET', path: '/v2/persons' },
+      { method: 'GET', path: '/v2/persons/{personId}/employments' },
+      { method: 'GET', path: '/v2/org-units' },
+      { method: 'GET', path: '/v2/holidays' },
+      { method: 'GET', path: '/v2/absence-periods' },
+      { method: 'GET', path: '/v2/absence-periods/{absencePeriodId}/breakdowns' },
+    ],
+    outputSchema: sickLeaveOutputSchema,
+    summary: 'Sick leave in percent by department from Personio, for groups of at least five, without names.',
+    async run(client, input) {
+      return figures(() => sickLeaveByGroup(client, input));
+    },
+  },
+  {
+    name: 'turnover_by_group',
+    title: 'Staff turnover by department',
+    description: `Staff turnover in percent for each department, for whole calendar months that have ended (fromMonth, toMonth as YYYY-MM; default the last 12 whole months; at most 36). Definition: the persons whose employment ended in the months, divided by the average number employed ((employed on the first day + employed on the last day) / 2), times 100. The percent is for the months asked for, not per year. Every ending counts, whatever the reason (the reason is not read). External people are not counted. A move to another department, or a new employment that starts the next day, is not an ending. With the number who left and how many of them left within their first year. The department is the one on the person's latest employment in Personio, since Personio keeps no history of moves. Each line has at least ${MIN_GROUP} persons (employed at some time in the months): smaller departments are merged into one line, and if that line is still too small it is added to the smallest department shown; fewer than ${MIN_GROUP} in the company gives no figure. Always every department and the company total; no names, ids or dates of a person.`,
+    risk: 'read',
+    inputSchema: z.object({ fromMonth: monthInput.optional(), toMonth: monthInput.optional() }).strict(),
+    upstream: [
+      TOKEN,
+      { method: 'GET', path: '/v2/persons' },
+      { method: 'GET', path: '/v2/persons/{personId}/employments' },
+      { method: 'GET', path: '/v2/org-units' },
+    ],
+    outputSchema: turnoverOutputSchema,
+    summary: 'Staff turnover in percent by department from Personio, for groups of at least five, without names.',
+    async run(client, input) {
+      return figures(() => turnoverByGroup(client, input));
+    },
+  },
+  {
+    name: 'tenure_by_group',
+    title: 'Length of service by department',
+    description: `Average length of service in years (one decimal) for each department, on a day: today, or the last day of a month that has ended (asOfMonth as YYYY-MM). Definition: the average time from the start of the current employment to the day, for those employed on the day. After a break, the new employment counts; one that follows on the next day continues the same. Each line has at least ${MIN_GROUP} persons (employed on the day): smaller departments are merged into one line, and if that line is still too small it is added to the smallest department shown; fewer than ${MIN_GROUP} in the company gives no figure. Always every department and the company total; no names, ids or dates of a person.`,
+    risk: 'read',
+    inputSchema: z.object({ asOfMonth: monthInput.optional() }).strict(),
+    upstream: [
+      TOKEN,
+      { method: 'GET', path: '/v2/persons' },
+      { method: 'GET', path: '/v2/persons/{personId}/employments' },
+      { method: 'GET', path: '/v2/org-units' },
+    ],
+    outputSchema: tenureOutputSchema,
+    summary: 'Length of service by department from Personio, for groups of at least five, without names.',
+    async run(client, input) {
+      return figures(() => tenureByGroup(client, input));
     },
   },
   {
